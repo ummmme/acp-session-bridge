@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased — 0.4.0
+## 0.4.0
 
 - Restore the selected Gemini thread by Claude conversation and project, including its original working directory, model and reasoning setting. Sessions can be named and inspected without starting an agent.
 - Reserve ownership before starting an agent and journal each prompt before dispatch. Return completed replies even when saving their final status fails; require explicit acknowledgement before a new question after an unknown outcome.
