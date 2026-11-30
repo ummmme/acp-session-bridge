@@ -1,5 +1,5 @@
 import { constants } from "node:fs";
-import { open, lstat, unlink, type FileHandle } from "node:fs/promises";
+import { open, lstat, unlink } from "node:fs/promises";
 import { join } from "node:path";
 import { createHash, randomUUID } from "node:crypto";
 import { createServer, type Server } from "node:net";
@@ -17,7 +17,8 @@ export type ExecutionLeaseErrorCode =
   | "unsupported_runtime"
   | "invalid_scope_key"
   | "busy"
-  | "listener_failed";
+  | "listener_failed"
+  | "file_failed";
 
 export class ExecutionLeaseError extends Error {
   readonly code: ExecutionLeaseErrorCode;
@@ -29,56 +30,26 @@ export class ExecutionLeaseError extends Error {
   }
 }
 
-/**
- * An opt-in, kernel-backed process-lifetime lease for one opaque scope hash.
- *
- * The owner binds an exclusive loopback listener and exposes its listening fd
- * for duplication into the managed ACP process's stdio[3]. The caller must use
- * that exact fd when spawning the ACP process. The caller may then close this
- * lease: the duplicated child descriptor keeps the same bound listener alive
- * until the ACP process exits. If the owner process dies first, the child's fd
- * continues to reserve the port. No PID liveness checks or stale-state deletion
- * participate in ownership.
- *
- * POSIX launch also records the child's process group before ACP initialization:
- * a child may explicitly close inherited fds. Windows duplicates a regular
- * delete-on-last-close file handle instead of passing a Winsock descriptor.
- */
+/** Keep the OS resource until both the owner and any inheriting ACP child close it. */
 export class ExecutionLease {
-  private closed = false;
-  private readonly server: Server;
-  private readonly listeningFd: number;
+  private closing?: Promise<void>;
+  private readonly fd: number;
+  private readonly release: () => Promise<void>;
 
-  private readonly file?: FileHandle;
-  constructor(server: Server, listeningFd: number, file?: FileHandle) {
-    this.file = file;
-    this.server = server;
-    this.listeningFd = listeningFd;
+  constructor(fd: number, release: () => Promise<void>) {
+    this.fd = fd;
+    this.release = release;
   }
 
   /** Pass this numeric fd as stdio entry 3 when spawning the managed ACP child. */
   get childStdio(): number {
-    if (this.closed) throw new ExecutionLeaseError("listener_failed");
-    return this.listeningFd;
+    if (this.closing) throw new ExecutionLeaseError("unsupported_runtime");
+    return this.fd;
   }
 
-  /**
-   * Close this process's listener reference. An inherited child fd, when present,
-   * keeps the kernel-bound listener reserved until the child exits.
-   */
-  async close(): Promise<void> {
-    if (this.closed) return;
-    this.closed = true;
-    try {
-      await this.file?.close();
-    } finally {
-      await new Promise<void>((resolve, reject) => {
-        this.server.close((error) => {
-          if (error) reject(new ExecutionLeaseError("listener_failed"));
-          else resolve();
-        });
-      });
-    }
+  close(): Promise<void> {
+    this.closing ??= this.release();
+    return this.closing;
   }
 }
 
@@ -153,6 +124,19 @@ export async function acquireExecutionLease(
 ): Promise<ExecutionLease> {
   validateScopeKey(scopeKey);
 
+  if (process.platform === "win32" && purpose === "execution") {
+    if (!stateDirectory) throw new ExecutionLeaseError("unsupported_runtime");
+    try {
+      // Older Windows owners also hold this exact file. Its exclusive creation
+      // already fences the session, even when Windows excludes the hashed port.
+      const file = await windowsLeaseFile(stateDirectory, scopeKey);
+      return new ExecutionLease(file.fd, () => file.close());
+    } catch (error) {
+      if (error instanceof ExecutionLeaseError) throw error;
+      throw new ExecutionLeaseError("file_failed");
+    }
+  }
+
   const server = createServer((socket) => socket.destroy());
   try {
     await new Promise<void>((resolve, reject) => {
@@ -180,14 +164,18 @@ export async function acquireExecutionLease(
     });
 
     try {
-      if (purpose === "transaction") return new ExecutionLease(server, -1);
-      if (process.platform === "win32") {
-        if (!stateDirectory)
-          throw new ExecutionLeaseError("unsupported_runtime");
-        const file = await windowsLeaseFile(stateDirectory, scopeKey);
-        return new ExecutionLease(server, file.fd, file);
-      }
-      return new ExecutionLease(server, listeningFd(server));
+      const fd = purpose === "transaction" ? -1 : listeningFd(server);
+      return new ExecutionLease(
+        fd,
+        () =>
+          new Promise<void>((resolve, reject) => {
+            server.close((error) =>
+              error
+                ? reject(new ExecutionLeaseError("listener_failed"))
+                : resolve(),
+            );
+          }),
+      );
     } catch (error) {
       await new Promise<void>((r) => server.close(() => r()));
       throw error;

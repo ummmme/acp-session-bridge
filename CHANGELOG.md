@@ -1,6 +1,11 @@
 # Changelog
 
-## 0.4.1
+## 0.4.2
+
+- On Windows, a scoped ACP session now acquires its existing exclusive, inheritable lease file directly. A reserved or occupied loopback port no longer blocks this acquisition. Bookmark transactions and POSIX leases are unchanged.
+- This is the first GitHub Release with `acp-session-bridge` download names. Keep existing MCP commands and Skill names when upgrading from 0.4.0.
+
+## 0.4.1 (source tag only)
 
 - Rename public release archives, checksum files and manifests to `acp-session-bridge-<version>-<target>`. Existing release downloads, executable names and both Skills are unchanged.
 

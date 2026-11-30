@@ -2,6 +2,15 @@ import { strict as assert } from "node:assert";
 import { type ChildProcess, spawn } from "node:child_process";
 import { createHash, randomUUID } from "node:crypto";
 import process from "node:process";
+import { constants } from "node:fs";
+import { mkdtemp, open, readdir, rm } from "node:fs/promises";
+import { Server } from "node:net";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import {
+  acquireExecutionLease,
+  type ExecutionLease,
+} from "../src/runtime/execution_lease.ts";
 import { createInterface } from "node:readline";
 import { test } from "node:test";
 import { fileURLToPath } from "node:url";
@@ -92,6 +101,47 @@ function stopKnownChild(pid: number | undefined): void {
     }
   }
 }
+
+test(
+  "Windows execution leases survive unavailable loopback ports and fence legacy file owners",
+  { skip: process.platform !== "win32" },
+  async (t) => {
+    const dir = await mkdtemp(join(tmpdir(), "acp-local-lease-"));
+    const key = createHash("sha256").update(randomUUID()).digest("hex");
+    const peer = createHash("sha256").update(randomUUID()).digest("hex");
+    const listen = t.mock.method(Server.prototype, "listen", () => {
+      throw Object.assign(new Error("reserved port"), { code: "EACCES" });
+    });
+    const acquire = (id: string) => acquireExecutionLease(id, "execution", dir);
+    const openLegacy = () =>
+      open(
+        join(dir, `${key}.exec`),
+        constants.O_RDWR | constants.O_CREAT | constants.O_EXCL | 0x0040,
+        0o600,
+      );
+    const held: ExecutionLease[] = [];
+    try {
+      const old = await openLegacy();
+      try {
+        await assert.rejects(acquire(key), { code: "busy" });
+      } finally {
+        await old.close();
+      }
+      held.push(await acquire(key));
+      held.push(await acquire(peer));
+      await assert.rejects(acquire(key), { code: "busy" });
+      await assert.rejects(openLegacy(), (e: NodeJS.ErrnoException) =>
+        ["EEXIST", "EPERM", "EACCES", "EBUSY"].includes(e.code ?? ""),
+      );
+      assert.equal(listen.mock.callCount(), 0);
+      for (const lease of held) await lease.close();
+      assert.deepEqual(await readdir(dir), []);
+    } finally {
+      for (const lease of held) await lease.close();
+      await rm(dir, { recursive: true, force: true, maxRetries: 5 });
+    }
+  },
+);
 
 test("execution lease follows the managed child's real lifetime across owner death", async () => {
   const key = createHash("sha256").update(randomUUID()).digest("hex");
