@@ -289,7 +289,12 @@ for (const lifetime of ["exit", "survive"] as const)
             await p.close();
           }
         }
-        await rm(home, { recursive: true, force: true });
+        await rm(home, {
+          recursive: true,
+          force: true,
+          maxRetries: 10,
+          retryDelay: 100,
+        });
       }
     },
   );

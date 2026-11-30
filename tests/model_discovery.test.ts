@@ -814,36 +814,62 @@ test("metadata failure preserves ACP availability and ACP failure remains an err
   }
 });
 
-test("model discovery timeout and MCP cancellation close late sessions", async () => {
-  const { server, manager } = serverFor(["slow"]);
-  const mcp = await connectMcp(server);
-  try {
-    const timeout = parseToolResult(
-      await mcp.callTool("list_models", {
-        agentId: "slow",
-        timeoutMs: 10,
-      }).response,
-    );
-    if (timeout.status !== "timed_out") {
-      throw new Error(
-        "Timed-out ACP discovery did not return a compact timeout status",
+test(
+  "model discovery timeout and MCP cancellation close late sessions",
+  { timeout: 15000 },
+  async () => {
+    const { server, manager } = serverFor(["slow"]);
+    const mcp = await connectMcp(server);
+    const start = manager.start.bind(manager),
+      close = manager.close.bind(manager);
+    let starting = Promise.withResolvers<void>();
+    const opened: string[] = [],
+      closed: string[] = [];
+    manager.start = async (...args) => {
+      starting.resolve();
+      const session = await start(...args);
+      opened.push(session.id);
+      return session;
+    };
+    manager.close = async (id) => {
+      await close(id);
+      closed.push(id);
+    };
+    async function assertCleaned(count: number) {
+      const deadline = Date.now() + 5000;
+      while (closed.length < count && Date.now() < deadline)
+        await new Promise((r) => setTimeout(r, 10));
+      if (
+        opened.length !== count ||
+        closed.length !== count ||
+        opened[count - 1] !== closed[count - 1] ||
+        manager.sessionCount !== 0
+      )
+        throw new Error("Discovery did not close its late session");
+    }
+    try {
+      const timeout = parseToolResult(
+        await mcp.callTool("list_models", {
+          agentId: "slow",
+          timeoutMs: 10,
+        }).response,
       );
-    }
-    await new Promise((resolve) => setTimeout(resolve, 250));
-    if (manager.sessionCount !== 0) {
-      throw new Error("Late timed-out session was not closed");
-    }
+      if (timeout.status !== "timed_out") {
+        throw new Error(
+          "Timed-out ACP discovery did not return a compact timeout status",
+        );
+      }
+      await assertCleaned(1);
 
-    const request = mcp.callTool("list_models", { agentId: "slow" });
-    await new Promise((resolve) => setTimeout(resolve, 25));
-    await mcp.cancel(request.id);
-    await new Promise((resolve) => setTimeout(resolve, 250));
-    if (manager.sessionCount !== 0) {
-      throw new Error("Cancelled discovery leaked a late session");
+      starting = Promise.withResolvers<void>();
+      const request = mcp.callTool("list_models", { agentId: "slow" });
+      await starting.promise;
+      await mcp.cancel(request.id);
+      await assertCleaned(2);
+    } finally {
+      await mcp.close();
+      await manager.closeAll();
+      await server.close();
     }
-  } finally {
-    await mcp.close();
-    await manager.closeAll();
-    await server.close();
-  }
-});
+  },
+);
