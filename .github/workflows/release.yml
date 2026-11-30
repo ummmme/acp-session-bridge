@@ -31,6 +31,7 @@ jobs:
         with:
           node-version: 26
       - run: npm ci
+      - run: node scripts/diagnose_windows_lease.ts
       - run: node --test tests/execution_lease.test.ts tests/scoped_stdio.test.ts
 
   node-package:
