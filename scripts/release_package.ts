@@ -43,19 +43,32 @@ export interface ReleaseNames {
 
 export { type ReleaseTarget } from "./release_target.ts";
 
+export function releaseStem(
+  version: string,
+  target: ReleaseTarget | "node",
+): string {
+  // Older manifests and checksums refer to the original public filenames.
+  const legacy = /^0\.(?:[0-3]\.\d+|4\.0)(?:-|$)/.test(version);
+  return `${legacy ? "acp-mcp" : "acp-session-bridge"}-${version}-${target}`;
+}
+
+export function releaseFiles(version: string, target: ReleaseTarget | "node") {
+  const stem = releaseStem(version, target);
+  const archive = `${stem}${target === "node" || isWindowsTarget(target) ? ".zip" : ".tar.gz"}`;
+  return {
+    archive,
+    checksum: `${archive}.sha256`,
+    manifest: `${stem}.manifest.json`,
+  };
+}
+
 export function releaseNames(version: string, target: string): ReleaseNames {
   if (!isReleaseTarget(target)) {
     throw new Error(`Unsupported release target '${target}'`);
   }
-  const windows = isWindowsTarget(target);
-  const stem = `acp-mcp-${version}-${target}`;
-  const executable = windows ? "acp-mcp.exe" : "acp-mcp";
-  const archive = `${stem}${windows ? ".zip" : ".tar.gz"}`;
   return {
-    executable,
-    archive,
-    checksum: `${archive}.sha256`,
-    manifest: `${stem}.manifest.json`,
+    executable: isWindowsTarget(target) ? "acp-mcp.exe" : "acp-mcp",
+    ...releaseFiles(version, target),
   };
 }
 

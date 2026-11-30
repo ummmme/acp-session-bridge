@@ -10,6 +10,7 @@ import {
   findNodeRuntimeLicensePath,
   loadLicenseInventory,
   releaseNames,
+  releaseStem,
   renderThirdPartyNotices,
   sha256File,
   validatePackageManifest,
@@ -48,11 +49,7 @@ export async function stageReleaseAssets(
 ): Promise<string[]> {
   const manifestFiles: string[] = [];
   for await (const entry of nodeFs.readDir(releaseDirectory)) {
-    if (
-      entry.isFile() &&
-      entry.name.startsWith("acp-mcp-") &&
-      entry.name.endsWith(".manifest.json")
-    )
+    if (entry.isFile() && entry.name.endsWith(".manifest.json"))
       manifestFiles.push(entry.name);
   }
   if (manifestFiles.length !== 1) {
@@ -166,7 +163,7 @@ if (import.meta.main) {
       projectRoot,
       "dist",
       "releases",
-      `acp-mcp-${VERSION}-${target}`,
+      releaseStem(VERSION, target),
     );
     const output = join(projectRoot, "dist", "github-release-assets");
     const assets = await stageReleaseAssets(directory, output);

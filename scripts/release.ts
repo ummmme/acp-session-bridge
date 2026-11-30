@@ -10,6 +10,7 @@ import {
   extractReleaseArchive,
   type ReleaseManifest,
   releaseNames,
+  releaseStem,
   sha256File,
   validatePackageManifest,
   validateReleaseManifest,
@@ -386,7 +387,7 @@ async function packageRelease(): Promise<void> {
     dir: releaseRoot,
     prefix: ".staging-",
   });
-  const finalDirectory = join(releaseRoot, `acp-mcp-${VERSION}-${target}`);
+  const finalDirectory = join(releaseRoot, releaseStem(VERSION, target));
   try {
     const archivePath = join(stageDirectory, names.archive);
     const manifest = await createReleaseArchive(archivePath, {
@@ -525,21 +526,19 @@ async function readInstallManifest(
   const suffix = `-${targetId()}.manifest.json`;
   const matches: string[] = [];
   for await (const entry of nodeFs.readDir(directory)) {
-    if (
-      entry.isFile() &&
-      entry.name.startsWith("acp-mcp-") &&
-      entry.name.endsWith(suffix)
-    )
-      matches.push(entry.name);
+    if (entry.isFile() && entry.name.endsWith(suffix)) matches.push(entry.name);
   }
   if (matches.length !== 1) {
     throw new Error(
       `Release directory must contain exactly one ${targetId()} manifest`,
     );
   }
-  return validateReleaseManifest(
+  const manifest = validateReleaseManifest(
     JSON.parse(await nodeFs.readText(join(directory, matches[0]))),
   );
+  if (matches[0] !== releaseNames(manifest.version, manifest.target).manifest)
+    throw new Error("Release manifest filename does not match its metadata");
+  return manifest;
 }
 
 async function validateReleaseDirectory(

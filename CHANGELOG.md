@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.4.1
+
+- Rename public release archives, checksum files and manifests to `acp-session-bridge-<version>-<target>`. Existing release downloads, executable names and both Skills are unchanged.
+
 ## 0.4.0
 
 - Restore the selected Gemini thread by Claude conversation and project, including its original working directory, model and reasoning setting. Sessions can be named and inspected without starting an agent.

@@ -132,11 +132,10 @@ jobs:
             echo "::error::A GitHub Release already exists for $RELEASE_TAG; refusing to replace its assets."
             exit 1
           fi
-          version="${RELEASE_TAG#v}"
           gh release create "$RELEASE_TAG" release-assets/* \
             --repo "$GH_REPO" --verify-tag --generate-notes \
             --notes "Packages include the MCP server and companion Skills. See [the changelog](https://github.com/$GH_REPO/blob/$RELEASE_TAG/CHANGELOG.md) and [installation instructions](https://github.com/$GH_REPO/blob/$RELEASE_TAG/README.md)." \
-            --title "acp-mcp $version"
+            --title "ACP Session Bridge $RELEASE_TAG"
 
   verify-public:
     name: Verify public ${{ matrix.target }} package
@@ -166,7 +165,7 @@ jobs:
         run: |
           mkdir -p dist/public-release
           gh release download "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" \
-            --dir dist/public-release --pattern "acp-mcp-${GITHUB_REF_NAME#v}-${{ matrix.target }}*"
+            --dir dist/public-release --pattern "acp-session-bridge-${GITHUB_REF_NAME#v}-${{ matrix.target }}*"
       - run: node scripts/verify_public_release.ts dist/public-release ${{ matrix.target }}
 
   verify-node-package:
@@ -186,5 +185,5 @@ jobs:
         run: |
           mkdir -p dist/public-release
           gh release download "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" \
-            --dir dist/public-release --pattern "acp-mcp-${GITHUB_REF_NAME#v}-node*"
+            --dir dist/public-release --pattern "acp-session-bridge-${GITHUB_REF_NAME#v}-node*"
       - run: node scripts/verify_public_release.ts dist/public-release node

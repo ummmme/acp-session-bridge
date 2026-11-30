@@ -7,6 +7,7 @@ import {
   assertNodePackageContents,
   assertPackagedSkillFilesMatch,
   checksumText,
+  releaseFiles,
   extractReleaseArchive,
   releaseNames,
   sha256File,
@@ -29,9 +30,11 @@ if (
 }
 const directory = resolve(directoryArg);
 if (targetArg === "node") {
-  const archive = `acp-mcp-${VERSION}-node.zip`;
-  const checksumName = `${archive}.sha256`;
-  const manifestName = `acp-mcp-${VERSION}-node.manifest.json`;
+  const {
+    archive,
+    checksum: checksumName,
+    manifest: manifestName,
+  } = releaseFiles(VERSION, "node");
   const expectedNodeAssets = new Set([archive, checksumName, manifestName]);
   const actualNodeAssets = new Set<string>();
   for await (const entry of nodeFs.readDir(directory)) {

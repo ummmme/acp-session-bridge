@@ -6,6 +6,7 @@ import { fileURLToPath } from "node:url";
 import { VERSION } from "../src/version.ts";
 import {
   checksumText,
+  releaseFiles,
   assertNodePackageContents,
   loadLicenseInventory,
   packagedSkillFiles,
@@ -16,9 +17,11 @@ import {
 
 const root = fileURLToPath(new URL("../", import.meta.url));
 const bundle = join(root, "dist", "acp-mcp.mjs");
-const name = `acp-mcp-${VERSION}-node.zip`;
-const checksumName = `${name}.sha256`;
-const manifestName = `acp-mcp-${VERSION}-node.manifest.json`;
+const {
+  archive: name,
+  checksum: checksumName,
+  manifest: manifestName,
+} = releaseFiles(VERSION, "node");
 const files = [
   "acp-mcp.mjs",
   "LICENSE",

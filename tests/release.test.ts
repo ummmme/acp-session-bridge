@@ -1,3 +1,4 @@
+import assert from "node:assert/strict";
 import { test } from "node:test";
 import process from "node:process";
 import { ProcessCommand } from "#proc";
@@ -18,6 +19,7 @@ import {
   assertNodePackageContents,
   createReleaseArchive,
   packagedSkillFiles,
+  releaseFiles,
   releaseNames,
   type ReleaseTarget,
   validateNodeArchiveEntries,
@@ -62,6 +64,31 @@ test("release target and artifact names encode native platform/version", () => {
     if (!unsupportedRejected) {
       throw new Error(`Unsupported native target was accepted: ${os}-${arch}`);
     }
+  }
+});
+
+test("0.4.1 renames public assets but preserves entrypoints and earlier download names", () => {
+  for (const [target, extension] of [
+    ["node", ".zip"],
+    ["windows-x86_64", ".zip"],
+    ["linux-x86_64", ".tar.gz"],
+    ["macos-arm64", ".tar.gz"],
+  ] as const) {
+    const stem = `acp-session-bridge-0.4.1-${target}`;
+    assert.deepEqual(releaseFiles("0.4.1", target), {
+      archive: stem + extension,
+      checksum: stem + extension + ".sha256",
+      manifest: stem + ".manifest.json",
+    });
+    assert.equal(
+      releaseFiles("0.4.0", target).archive,
+      `acp-mcp-0.4.0-${target}${extension}`,
+    );
+    if (target !== "node")
+      assert.equal(
+        releaseNames("0.4.1", target).executable,
+        target === "windows-x86_64" ? "acp-mcp.exe" : "acp-mcp",
+      );
   }
 });
 
