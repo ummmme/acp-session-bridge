@@ -251,10 +251,15 @@ export async function smokeExecutable(path: string): Promise<void> {
         params: {},
       });
       const listing = await read();
-      const tools = (listing.result as { tools?: unknown[] } | undefined)
-        ?.tools;
-      if (listing.id !== 2 || tools?.length !== 17) {
-        throw new Error("Native MCP tools/list did not return 17 tools");
+      const tools = (
+        listing.result as { tools?: { name: string }[] } | undefined
+      )?.tools;
+      if (
+        listing.id !== 2 ||
+        tools?.length !== 18 ||
+        !tools.some((tool) => tool.name === "get_bridge_info")
+      ) {
+        throw new Error("Native MCP tool list is missing a release tool");
       }
       await writer.close();
       const status = await Promise.race([

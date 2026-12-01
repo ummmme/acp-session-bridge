@@ -5,7 +5,22 @@ description: Use the connected acp-session-bridge MCP tools to discover ACP agen
 
 # acp-session-bridge
 
-Use the host-connected MCP tools for normal ACP work. Discover the actual registered service, tool names, and input schemas from the current host; tool registration names may differ by installation. Follow the live tool schema and the selected agent's advertised capabilities, models, and configuration. Do not substitute a shell-launched bridge or another agent when the connected service is unavailable.
+Use the host-connected MCP tools for normal ACP work. Discover the actual registered service, tool names, and input schemas from the current host; tool registration names may differ by installation. Discover tools by the requested subcommand and load only the relevant live schema. Follow the live tool schema and the selected agent's advertised capabilities, models, and configuration. Do not substitute a shell-launched bridge or another agent when the connected service is unavailable.
+
+## Diagnose this window
+
+`/gemini doctor` is a Skill subcommand. Only use the current host's tool discovery, its MCP connection, the expanded conversation ID and authorized `cwd`. Report the host's registration alias separately from the server's `{ name, version }` returned by optional `get_bridge_info({})`. If the info tool is absent, mark those fields “not provided”; if it fails, report the info error. Continue with the scoped list even on 0.4.2. Never require the info, rename or close tools for ordinary questions. Do not guess among ambiguous registrations.
+
+Verify the live `list_sessions` schema includes `clientConversationId` and `cwd` and call it once for this conversation and project. Show success (including a count of zero) or the actual error. Do not run Bash, Python or offline CLI diagnostics, read configuration, bookmarks or binaries, start/load sessions, list models or send any prompt for this check. A successful read verifies the bridge query, not a provider round trip.
+
+Use the same preflight decisions for all scoped commands; only discover the tools used by the selected operation or branch:
+
+1. Missing or unexpanded conversation ID: skip the scoped call, never fall back to handle-only mode. In Claude Code use `/gemini` with a host supporting Skill conversation-ID expansion (2.1.9+).
+2. No usable connector: discover the registered alias, including deferred tools. Report what this window exposes; ask the user to check `/mcp` registration and connection if none is visible. Only report a disconnection when observed.
+3. Connected but a required tool/parameter is missing: reconnect the named alias in this window or exit and `claude --resume` the same conversation. If the schema is still missing, first check where the registration points. Correct a wrong path or upgrade a confirmed outdated target (0.4.0+ for scoped sessions), then reconnect. If doctor verifies the running version is already compatible but the host still advertises the old schema after resume, show the version and missing parameters. Offer manual `/compact` in the reconnected conversation, then check again. This summarizes context; never trigger it automatically or call an unscoped fallback.
+4. Required schema present but scoped query failed: stop and give the returned error code if available and its relevant sanitized reason. Do not recommend upgrading, treat errors as empty lists, or open a replacement. For pre-send failures state that the question was not sent and not automatically retried; after submission use the recorded turn outcome instead.
+
+For a scoped follow-up, discover `list_sessions` first. With a current thread, inspect it for active work and use scoped `load_session` when restoring; on first use discover scoped `start_session`. Discover `prompt` for a new turn only and include `clientConversationId`; observe an already running prompt instead of repeating it. Multiple candidates without a current thread require user selection. A status request uses scoped `get_session`, listing only if needed to resolve the target. Inspection never loads an agent.
 
 ## Choose a workflow
 

@@ -2,7 +2,7 @@
 
 把 Claude Code 和 Gemini 连起来的本地桥接工具，复用本机已登录的 Antigravity CLI（`agy`）调用 Gemini。在 Claude Code 里输入 `/gemini`，就能让 Gemini 评审刚讨论的方案或代码，接着追问，或另开一个会话听取独立意见。
 
-[English README](./README.md) · [下载 v0.4.2](https://github.com/ummmme/acp-session-bridge/releases/tag/v0.4.2)
+[English README](./README.md) · [下载 v0.4.3](https://github.com/ummmme/acp-session-bridge/releases/tag/v0.4.3)
 
 ```text
 /gemini 看看刚才的方案：用总点击次数除以会话数作为点击率，有什么问题？
@@ -39,14 +39,14 @@ agy help acp
 
 ### 1. 下载并解压到固定目录
 
-在 [v0.4.2 Releases](https://github.com/ummmme/acp-session-bridge/releases/tag/v0.4.2) 的 **Assets** 中下载对应平台的压缩包：
+在 [v0.4.3 Releases](https://github.com/ummmme/acp-session-bridge/releases/tag/v0.4.3) 的 **Assets** 中下载对应平台的压缩包：
 
 | 平台 | 压缩包 |
 | --- | --- |
-| Apple 芯片 Mac（M 系列） | `acp-session-bridge-0.4.2-macos-arm64.tar.gz` |
-| Intel Mac | `acp-session-bridge-0.4.2-node.zip`（需 Node.js >= 24.12.0） |
-| Linux x86_64 | `acp-session-bridge-0.4.2-linux-x86_64.tar.gz` |
-| Windows x86_64 | `acp-session-bridge-0.4.2-windows-x86_64.zip` |
+| Apple 芯片 Mac（M 系列） | `acp-session-bridge-0.4.3-macos-arm64.tar.gz` |
+| Intel Mac | `acp-session-bridge-0.4.3-node.zip`（需 Node.js >= 24.12.0） |
+| Linux x86_64 | `acp-session-bridge-0.4.3-linux-x86_64.tar.gz` |
+| Windows x86_64 | `acp-session-bridge-0.4.3-windows-x86_64.zip` |
 
 从 v0.4.2 起，下载文件统一以 `acp-session-bridge` 开头。包内可执行文件和 Skill 名称保持不变；升级时沿用原安装目录即可保留已有 MCP 注册。
 
@@ -57,12 +57,12 @@ agy help acp
 
 ```sh
 # macOS（Intel Mac 请替换为 Node ZIP 对应的 .sha256 文件名）
-shasum -a 256 -c acp-session-bridge-0.4.2-macos-arm64.tar.gz.sha256
+shasum -a 256 -c acp-session-bridge-0.4.3-macos-arm64.tar.gz.sha256
 ```
 
 ```sh
 # Linux
-sha256sum -c acp-session-bridge-0.4.2-linux-x86_64.tar.gz.sha256
+sha256sum -c acp-session-bridge-0.4.3-linux-x86_64.tar.gz.sha256
 ```
 
 输出 `OK` 即校验通过。
@@ -71,7 +71,7 @@ sha256sum -c acp-session-bridge-0.4.2-linux-x86_64.tar.gz.sha256
 
 将压缩包解压到一个**固定目录**，并在终端进入该目录（目录下应能看到 `skills/`）。Claude Code 会从这个路径启动服务，注册后移动或删除目录会导致连接失败。
 
-macOS 原生包未做 Apple 公证；如果系统阻止启动，改用 `acp-session-bridge-0.4.2-node.zip`。
+macOS 原生包未做 Apple 公证；如果系统阻止启动，改用 `acp-session-bridge-0.4.3-node.zip`。
 
 ### 2. 安装 Skill 并配置 `agy`
 
@@ -137,7 +137,7 @@ claude mcp get acp-session-bridge
 先完成「前置条件」检查。在 PowerShell 中进入下载目录，如需核对完整性：
 
 ```powershell
-$archive = 'acp-session-bridge-0.4.2-windows-x86_64.zip'
+$archive = 'acp-session-bridge-0.4.3-windows-x86_64.zip'
 $expected = ((Get-Content "$archive.sha256" -Raw).Trim() -split '\s+')[0]
 if ((Get-FileHash $archive -Algorithm SHA256).Hash -ne $expected) { throw 'SHA-256 校验失败' }
 ```
@@ -176,7 +176,8 @@ claude mcp get acp-session-bridge
 | --- | --- |
 | `/gemini <问题>` | 在当前项目的活跃会话中提问或追问；首次调用自动创建会话 |
 | `/gemini new <问题>` | 另开一个独立会话（不带入旧会话上下文），按 `A`、`B` 依次编号 |
-| `/gemini list` | 查看当前项目有哪些会话，以及哪个是当前活跃会话 |
+| `/gemini list` | 查看当前 Claude 对话在本项目的会话列表及选中的讨论 |
+| `/gemini doctor`（0.4.3 Skill） | 查看本窗口的 MCP 注册名、服务端提供的运行名称与版本，以及会话列表查询结果；不向 Gemini 发题 |
 | `/gemini use <标签>` | 切换到指定会话（如 `/gemini use A`），下一句 `/gemini` 会接着该会话聊 |
 | `/gemini close [标签]` | 关闭空闲会话（如 `/gemini close B`，省略标签时关闭当前空闲会话）；如果正在回答或等待审批，任务会保留 |
 | `/gemini config set server <名称>` | 指向自定义名称注册的 MCP 服务 |
@@ -201,7 +202,9 @@ claude mcp get acp-session-bridge
 
 ## 常见问题
 
-**输入 `/gemini` 没反应或提示找不到命令**：确认 `~/.claude/skills/gemini/SKILL.md` 存在，然后新开一个 Claude Code 会话试试 `/gemini list`。
+**一个窗口可用，另一个提示升级**：用 0.4.3 Skill 在出问题的窗口运行 `/gemini doctor`。连接器名是宿主的 MCP 注册名，`acp-mcp` 是服务端名称。连到 0.4.2 时可以显示“版本未提供，会话查询成功”，列表为空也属于成功。如果缺少作用域参数，先在本窗口重连该注册项，或退出后用 `claude --resume` 恢复原对话；仍有问题时，先核对该注册项指向的程序和参数，再决定是否升级。如果 `doctor` 已读到新版运行版本，但恢复的对话仍显示旧参数，可在已重连的原对话中手动 `/compact` 后再查。该操作会压缩对话上下文；无需清空或新建对话。
+
+**输入 `/gemini` 提示找不到命令**：确认 `~/.claude/skills/gemini/SKILL.md` 存在，然后退出并恢复原 Claude 对话以重新加载 Skill。
 
 **找不到服务，或服务显示未连接**：先用 `claude mcp list` 查看实际注册名。例如，注册名是 `gemini-agy`，就运行 `claude mcp get gemini-agy`。若显示 `Connected`，在 Claude Code 里输入 `/gemini config set server gemini-agy`，让 Skill 使用该服务。若实际注册的服务显示未连接，再检查解压目录是否被移动或删除，以及注册命令是否指向安装的可执行文件或 Node 包。
 

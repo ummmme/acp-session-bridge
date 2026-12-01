@@ -1,6 +1,8 @@
+import assert from "node:assert/strict";
 import { test } from "node:test";
 import { createMcpServer } from "../src/mcp/server.ts";
 import { SessionManager } from "../src/sessions/manager.ts";
+import { VERSION } from "../src/version.ts";
 import { connectMcp } from "./helpers/mcp_wire.ts";
 
 const expectedAnnotations: Record<
@@ -12,6 +14,12 @@ const expectedAnnotations: Record<
     openWorldHint: boolean;
   }
 > = {
+  get_bridge_info: {
+    readOnlyHint: true,
+    destructiveHint: false,
+    idempotentHint: true,
+    openWorldHint: false,
+  },
   list_agents: {
     readOnlyHint: true,
     destructiveHint: false,
@@ -162,6 +170,54 @@ test("every public MCP tool explicitly advertises accurate annotations", async (
         }
       }
     }
+  } finally {
+    await mcp.close();
+    await manager.closeAll();
+    await server.close();
+  }
+});
+
+test("get_bridge_info returns the initialized identity without startup work", async () => {
+  const manager = new SessionManager({});
+  let resolveConfigurationCalls = 0;
+  const server = createMcpServer({}, manager, {
+    resolveConfiguration: async () => {
+      resolveConfigurationCalls += 1;
+      throw new Error("get_bridge_info must not resolve configuration");
+    },
+  });
+  const mcp = await connectMcp(server);
+  try {
+    const listing = (await mcp.listTools().response) as {
+      result?: {
+        tools?: Array<{
+          name: string;
+          inputSchema?: { properties?: Record<string, unknown> };
+        }>;
+      };
+    };
+    const infoTool = listing.result?.tools?.find(
+      (tool) => tool.name === "get_bridge_info",
+    );
+    assert.ok(infoTool, "get_bridge_info should be listed");
+    assert.deepEqual(infoTool.inputSchema?.properties, {});
+
+    const initialized = mcp.initializeResponse as {
+      result?: { serverInfo?: unknown };
+    };
+    const response = (await mcp.callTool("get_bridge_info", {}).response) as {
+      result?: { content?: Array<{ text?: string }> };
+    };
+    const text = response.result?.content?.find((item) => item.text)?.text;
+    assert.ok(text, "get_bridge_info should return text content");
+    const info = JSON.parse(text) as Record<string, unknown>;
+    assert.deepEqual(info, { name: "acp-mcp", version: VERSION });
+    assert.deepEqual(initialized.result?.serverInfo, info);
+    const invalid = (await mcp.callTool("get_bridge_info", { cwd: "." })
+      .response) as { result?: { isError?: boolean } };
+    assert.equal(invalid.result?.isError, true);
+    assert.equal(resolveConfigurationCalls, 0);
+    assert.equal(manager.listSessionSnapshots().length, 0);
   } finally {
     await mcp.close();
     await manager.closeAll();

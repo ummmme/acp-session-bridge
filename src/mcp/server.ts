@@ -436,7 +436,8 @@ export function createMcpServer(
   manager: SessionManager,
   options: McpServerOptions = {},
 ) {
-  const server = new McpServer({ name: "acp-mcp", version: VERSION });
+  const bridgeInfo = { name: "acp-mcp", version: VERSION } as const;
+  const server = new McpServer(bridgeInfo);
   const scoped = new ScopedBindings(options.bookmarkStore);
   const loadOpenCodeCatalog =
     options.loadOpenCodeCatalog ?? ((signal) => fetchOpenCodeCatalog(signal));
@@ -455,6 +456,23 @@ export function createMcpServer(
       }));
   const launchOptions = (agentDefinition: AgentDefinition) =>
     options.resolveConfiguration ? { agentDefinition } : {};
+  server.registerTool(
+    "get_bridge_info",
+    {
+      description: "Get the acp-mcp server identity and version",
+      annotations: {
+        title: "Get bridge info",
+        readOnlyHint: true,
+        destructiveHint: false,
+        idempotentHint: true,
+        openWorldHint: false,
+      },
+      inputSchema: z.strictObject({}),
+    },
+    async () => ({
+      content: [{ type: "text" as const, text: JSON.stringify(bridgeInfo) }],
+    }),
+  );
   server.registerTool(
     "list_stale_workspaces",
     {

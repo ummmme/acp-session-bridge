@@ -1,6 +1,4 @@
 import assert from "node:assert/strict";
-import { spawn } from "node:child_process";
-import { once } from "node:events";
 import {
   copyFile,
   mkdir,
@@ -13,72 +11,11 @@ import {
 } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { createInterface } from "node:readline";
 import { test } from "node:test";
 import { fileURLToPath } from "node:url";
 import { randomUUID } from "node:crypto";
 
-function bridge(home: string, config: string) {
-  const child = spawn(
-    process.execPath,
-    [
-      fileURLToPath(new URL("../src/main.ts", import.meta.url)),
-      "--config",
-      config,
-    ],
-    {
-      cwd: home,
-      env: { ...process.env, HOME: home, USERPROFILE: home },
-      stdio: ["pipe", "pipe", "pipe"],
-    },
-  );
-  const done = once(child, "exit");
-  const lines = createInterface({ input: child.stdout })[
-    Symbol.asyncIterator
-  ]();
-  let id = 0;
-  async function request(method: string, params: Record<string, unknown>) {
-    child.stdin.write(
-      JSON.stringify({ jsonrpc: "2.0", id: ++id, method, params }) + "\n",
-    );
-    for (;;) {
-      const line = await lines.next();
-      assert.ok(!line.done, "early bridge exit");
-      const response = JSON.parse(line.value);
-      if (response.id === id) {
-        assert.ok(!response.error, JSON.stringify(response.error));
-        return response.result;
-      }
-    }
-  }
-  return {
-    child,
-    done,
-    init: async () => {
-      await request("initialize", {
-        protocolVersion: "2025-06-18",
-        clientInfo: { name: "scoped-test", version: "1" },
-        capabilities: {},
-      });
-      child.stdin.write(
-        JSON.stringify({
-          jsonrpc: "2.0",
-          method: "notifications/initialized",
-        }) + "\n",
-      );
-    },
-    call: async (name: string, args: Record<string, unknown>) => {
-      const r = await request("tools/call", { name, arguments: args });
-      const text = r.content[0].text;
-      if (r.isError) throw new Error(text);
-      return JSON.parse(text);
-    },
-    close: async () => {
-      child.stdin.end();
-      await done;
-    },
-  };
-}
+import { bridge } from "./helpers/stdio_mcp.ts";
 
 function isAlive(pid: number) {
   try {

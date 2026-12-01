@@ -26,12 +26,13 @@ export async function connectMcp(server: McpServer) {
     capabilities: {},
     clientInfo: { name: "delegate-test", version: "1" },
   });
-  await initialized.response;
+  const initializeResponse = await initialized.response;
   await client.send({
     jsonrpc: "2.0",
     method: "notifications/initialized",
   } as never);
   return {
+    initializeResponse,
     listTools() {
       return request("tools/list");
     },

@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.4.3
+
+- Add the read-only MCP tool `get_bridge_info`. It reports the running server's name and version, even when the host registers it under a different name.
+- Add `/gemini doctor` to check the connection in the current window without starting an agent. Both bundled Skills discover tools per command and distinguish a missing conversation ID, an unavailable connection, an incompatible interface, and a failed bookmark query. Bridges with scoped sessions (including 0.4.2) do not need the new info tool to continue a discussion.
+
 ## 0.4.2
 
 - On Windows, a scoped ACP session now acquires its existing exclusive, inheritable lease file directly. A reserved or occupied loopback port no longer blocks this acquisition. Bookmark transactions and POSIX leases are unchanged.
