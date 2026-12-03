@@ -100,8 +100,8 @@ test("trusted custom ACP agents use the generic MCP, policy, and session path", 
     const toolListing = (await mcp.listTools().response) as {
       result?: { tools?: unknown[] };
     };
-    if (toolListing.result?.tools?.length !== 18) {
-      throw new Error("Custom registration changed the 18-tool MCP surface");
+    if (toolListing.result?.tools?.length !== 20) {
+      throw new Error("Custom registration changed the 20-tool MCP surface");
     }
 
     const listed = parseToolResult(

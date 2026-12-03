@@ -50,6 +50,18 @@ const expectedAnnotations: Record<
     idempotentHint: false,
     openWorldHint: true,
   },
+  prompt_preview: {
+    readOnlyHint: false,
+    destructiveHint: true,
+    idempotentHint: false,
+    openWorldHint: false,
+  },
+  send_prompt_preview: {
+    readOnlyHint: false,
+    destructiveHint: true,
+    idempotentHint: false,
+    openWorldHint: true,
+  },
   prompt: {
     readOnlyHint: false,
     destructiveHint: true,

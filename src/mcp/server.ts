@@ -45,6 +45,11 @@ import { cleanupStaleWorkspaceSnapshots } from "../workspaces/stale_cleanup.ts";
 import { VERSION } from "../version.ts";
 
 import { ScopedBindings } from "./scoped_bindings.ts";
+import {
+  PREVIEW_LIMITS,
+  PreviewStore,
+  PreviewStoreError,
+} from "./preview_store.ts";
 import type { ScopeStore } from "../bookmarks/store.ts";
 import type { SessionReservation } from "../bookmarks/scoped_sessions.ts";
 
@@ -172,6 +177,116 @@ function pendingApproval(
     promptId,
     pendingPermissions: session.pendingPermissions,
   };
+}
+
+function runningPromptReuse(
+  live: ReturnType<SessionManager["getSessionSnapshot"]>,
+): CallToolResult | undefined {
+  if (!live.promptActive || live.prompt?.state !== "running") return undefined;
+  return {
+    content: [
+      {
+        type: "text",
+        text: JSON.stringify({
+          promptId: live.prompt.id,
+          state: "running",
+          reused: true,
+          sent: false,
+          pendingPermissions: live.pendingPermissions,
+        }),
+      },
+    ],
+  };
+}
+
+function promptSendError(error: unknown): CallToolResult {
+  if (error instanceof TurnConflict && error.promptId)
+    return {
+      isError: true,
+      content: [
+        {
+          type: "text",
+          text: JSON.stringify({
+            errorCode: error.code,
+            promptId: error.promptId,
+          }),
+        },
+      ],
+    };
+  return { isError: true, content: [{ type: "text", text: String(error) }] };
+}
+
+function previewStoreErrorResult(error: unknown): CallToolResult | undefined {
+  if (!(error instanceof PreviewStoreError)) return undefined;
+  return {
+    isError: true,
+    content: [
+      {
+        type: "text",
+        text: JSON.stringify({ errorCode: error.code, message: error.message }),
+      },
+    ],
+  };
+}
+
+async function sendPromptResponse(input: {
+  manager: SessionManager;
+  sessionId: string;
+  prompt: Promise<ReturnType<SessionManager["beginPrompt"]>>;
+  wait: boolean;
+  waitMs: number;
+  signal: AbortSignal;
+  failureClassifiers: AgentFailureClassifiers;
+}): Promise<CallToolResult> {
+  const { manager, sessionId, wait, waitMs, signal, failureClassifiers } =
+    input;
+  try {
+    const prompt = await input.prompt;
+    if (wait) {
+      await manager.waitPrompt(sessionId, prompt.id, waitMs, true, signal);
+      if (signal.aborted) {
+        await manager.cancelPrompt(sessionId, prompt.id);
+        return {
+          content: [
+            { type: "text", text: JSON.stringify({ status: "cancelled" }) },
+          ],
+        };
+      }
+      const handoff =
+        prompt.state === "running"
+          ? pendingApproval(manager, sessionId, prompt.id)
+          : undefined;
+      if (handoff) {
+        return { content: [{ type: "text", text: JSON.stringify(handoff) }] };
+      }
+    }
+    if (prompt.state !== "running") await prompt.done;
+    const failure = safePromptFailure(
+      prompt,
+      manager.getSessionSnapshot(sessionId),
+      failureClassifiers,
+    );
+    return {
+      content: [
+        {
+          type: "text",
+          text: JSON.stringify({
+            promptId: prompt.id,
+            state: prompt.state,
+            text: prompt.text,
+            stopReason: prompt.stopReason,
+            bookmarkPersistence: prompt.bookmarkPersistence,
+            error: failure?.error ?? prompt.error,
+            ...(failure?.errorCode === undefined
+              ? {}
+              : { errorCode: failure.errorCode }),
+          }),
+        },
+      ],
+    };
+  } catch (error) {
+    return promptSendError(error);
+  }
 }
 
 function runTaskFailure(
@@ -439,6 +554,7 @@ export function createMcpServer(
   const bridgeInfo = { name: "acp-mcp", version: VERSION } as const;
   const server = new McpServer(bridgeInfo);
   const scoped = new ScopedBindings(options.bookmarkStore);
+  const previews = new PreviewStore();
   const loadOpenCodeCatalog =
     options.loadOpenCodeCatalog ?? ((signal) => fetchOpenCodeCatalog(signal));
   const failureClassifiers = {
@@ -1619,6 +1735,207 @@ export function createMcpServer(
     },
   );
   server.registerTool(
+    "prompt_preview",
+    {
+      description:
+        "Prepare, show, inspect, or discard a scoped prompt preview without sending it to an ACP agent. Pass the previous previewId to edit its question and optionally replace its material.",
+      annotations: {
+        title: "Manage prompt preview",
+        readOnlyHint: false,
+        destructiveHint: true,
+        idempotentHint: false,
+        openWorldHint: false,
+      },
+      inputSchema: z.strictObject({
+        action: z.enum(["prepare", "show", "inspect", "discard"]),
+        clientConversationId: z.string(),
+        cwd: z.string(),
+        projectRoot: z.string().optional(),
+        question: z.string().optional(),
+        material: z.string().optional(),
+        previewId: z.string().optional(),
+        offset: z.number().int().min(0).optional(),
+        limit: z
+          .number()
+          .int()
+          .min(1)
+          .max(PREVIEW_LIMITS.maxShowPageCodePoints)
+          .optional(),
+      }),
+    },
+    async ({
+      action,
+      clientConversationId,
+      cwd,
+      projectRoot,
+      question,
+      material,
+      previewId,
+      offset,
+      limit,
+    }) => {
+      try {
+        const scope = await scoped.sessions.scope(
+          clientConversationId,
+          cwd,
+          projectRoot,
+        );
+        let result: unknown;
+        if (action === "prepare") {
+          if (
+            question === undefined ||
+            (material === undefined && previewId === undefined) ||
+            offset !== undefined ||
+            limit !== undefined
+          )
+            throw new Error(
+              "prepare requires question and material, or question and previewId",
+            );
+          result = previews.prepare(
+            scope.scopeKey,
+            question,
+            material,
+            previewId,
+          );
+        } else {
+          if (
+            previewId === undefined ||
+            question !== undefined ||
+            material !== undefined
+          )
+            throw new Error(`${action} requires previewId only`);
+          if (action === "show") {
+            result = previews.show(scope.scopeKey, previewId, offset, limit);
+          } else {
+            if (offset !== undefined || limit !== undefined)
+              throw new Error(`${action} does not support offset or limit`);
+            result =
+              action === "inspect"
+                ? previews.inspect(scope.scopeKey, previewId)
+                : previews.discard(scope.scopeKey, previewId);
+          }
+        }
+        return { content: [{ type: "text", text: JSON.stringify(result) }] };
+      } catch (error) {
+        return (
+          previewStoreErrorResult(error) ?? {
+            isError: true,
+            content: [{ type: "text", text: String(error) }],
+          }
+        );
+      }
+    },
+  );
+  server.registerTool(
+    "send_prompt_preview",
+    {
+      description:
+        "Consume and send the exact material of a scoped prompt preview to its owned ACP session. A busy session leaves the preview untouched. wait=false returns a prompt ID for polling.",
+      annotations: {
+        title: "Send prompt preview",
+        readOnlyHint: false,
+        destructiveHint: true,
+        idempotentHint: false,
+        openWorldHint: true,
+      },
+      inputSchema: z.strictObject({
+        clientConversationId: z.string(),
+        cwd: z.string(),
+        projectRoot: z.string().optional(),
+        sessionId: z.string(),
+        previewId: z.string(),
+        wait: z.boolean().optional(),
+        waitMs: z.number().int().min(0).max(120000).optional(),
+        acknowledgeUnknownOutcomeForPromptId: z.string().optional(),
+      }),
+    },
+    async (
+      {
+        clientConversationId,
+        cwd,
+        projectRoot,
+        sessionId,
+        previewId,
+        wait = true,
+        waitMs = 60000,
+        acknowledgeUnknownOutcomeForPromptId,
+      },
+      extra,
+    ) => {
+      try {
+        const scope = await scoped.sessions.scope(
+          clientConversationId,
+          cwd,
+          projectRoot,
+        );
+        previews.inspect(scope.scopeKey, previewId);
+        scoped.assertSessionScope(
+          manager,
+          scope,
+          clientConversationId,
+          sessionId,
+        );
+        const live = manager.getSessionSnapshot(sessionId);
+        if (live.promptActive) {
+          if (acknowledgeUnknownOutcomeForPromptId === undefined) {
+            const reused = runningPromptReuse(live);
+            if (reused) return reused;
+          }
+          throw new Error("A prompt is already active for this session");
+        }
+        let consumed = false;
+        let prompt: ReturnType<SessionManager["beginPrompt"]>;
+        try {
+          prompt = await manager.sendManagedPrompt(
+            sessionId,
+            () => {
+              const text = previews.take(scope.scopeKey, previewId);
+              consumed = true;
+              return text;
+            },
+            acknowledgeUnknownOutcomeForPromptId,
+          );
+        } catch (error) {
+          const previewError = previewStoreErrorResult(error);
+          if (previewError) return previewError;
+          if (consumed)
+            return {
+              isError: true,
+              content: [
+                {
+                  type: "text",
+                  text: JSON.stringify({
+                    status: "send_status_unconfirmed",
+                    previewConsumed: true,
+                    previewId,
+                    message:
+                      "The preview was consumed during prompt reservation, but no prompt handle was returned. Check this session's turn status before deciding whether to prepare another preview.",
+                  }),
+                },
+              ],
+            };
+          return promptSendError(error);
+        }
+        return await sendPromptResponse({
+          manager,
+          sessionId,
+          prompt: Promise.resolve(prompt),
+          wait,
+          waitMs,
+          signal: extra.mcpReq.signal,
+          failureClassifiers,
+        });
+      } catch (error) {
+        return (
+          previewStoreErrorResult(error) ?? {
+            isError: true,
+            content: [{ type: "text", text: String(error) }],
+          }
+        );
+      }
+    },
+  );
+  server.registerTool(
     "prompt",
     {
       description:
@@ -1656,93 +1973,29 @@ export function createMcpServer(
           clientConversationId !== undefined &&
           acknowledgeUnknownOutcomeForPromptId === undefined
         ) {
-          const live = manager.getSessionSnapshot(sessionId);
-          if (live.promptActive && live.prompt?.state === "running")
-            return {
-              content: [
-                {
-                  type: "text",
-                  text: JSON.stringify({
-                    promptId: live.prompt.id,
-                    state: "running",
-                    reused: true,
-                    sent: false,
-                    pendingPermissions: live.pendingPermissions,
-                  }),
-                },
-              ],
-            };
-        }
-        const prompt = await manager.sendManagedPrompt(
-          sessionId,
-          text,
-          acknowledgeUnknownOutcomeForPromptId,
-        );
-        if (wait) {
-          await manager.waitPrompt(
-            sessionId,
-            prompt.id,
-            waitMs,
-            true,
-            extra.mcpReq.signal,
+          const reused = runningPromptReuse(
+            manager.getSessionSnapshot(sessionId),
           );
-          if (extra.mcpReq.signal.aborted) {
-            await manager.cancelPrompt(sessionId, prompt.id);
-            return {
-              content: [
-                { type: "text", text: JSON.stringify({ status: "cancelled" }) },
-              ],
-            };
-          }
-          const handoff =
-            prompt.state === "running"
-              ? pendingApproval(manager, sessionId, prompt.id)
-              : undefined;
-          if (handoff) {
-            return {
-              content: [{ type: "text", text: JSON.stringify(handoff) }],
-            };
-          }
+          if (reused) return reused;
         }
-        if (prompt.state !== "running") await prompt.done;
-        const failure = safePromptFailure(
-          prompt,
-          manager.getSessionSnapshot(sessionId),
+        return await sendPromptResponse({
+          manager,
+          sessionId,
+          prompt: manager.sendManagedPrompt(
+            sessionId,
+            text,
+            acknowledgeUnknownOutcomeForPromptId,
+          ),
+          wait,
+          waitMs,
+          signal: extra.mcpReq.signal,
           failureClassifiers,
-        );
+        });
+      } catch (error) {
         return {
-          content: [
-            {
-              type: "text",
-              text: JSON.stringify({
-                promptId: prompt.id,
-                state: prompt.state,
-                text: prompt.text,
-                stopReason: prompt.stopReason,
-                bookmarkPersistence: prompt.bookmarkPersistence,
-                error: failure?.error ?? prompt.error,
-                ...(failure?.errorCode === undefined
-                  ? {}
-                  : { errorCode: failure.errorCode }),
-              }),
-            },
-          ],
+          isError: true,
+          content: [{ type: "text", text: String(error) }],
         };
-      } catch (e) {
-        if (e instanceof TurnConflict && e.promptId)
-          return {
-            isError: true,
-            content: [
-              {
-                type: "text",
-                text: JSON.stringify({
-                  errorCode: e.code,
-                  promptId: e.promptId,
-                }),
-              },
-            ],
-          };
-        return { isError: true, content: [{ type: "text", text: String(e) }] };
       }
     },
   );

@@ -94,8 +94,10 @@ async function localSession() {
   const mcp = await connectMcp(server);
   const scope = { cwd: temp, clientConversationId: "local-recovery-test" };
   const { scopeKey } = await resolveConversationScope(scope);
+  const raw = (name: string, args: Record<string, unknown> = {}) =>
+    tool(mcp, name, { ...scope, ...args });
   const call = async (name: string, args: Record<string, unknown> = {}) =>
-    parseToolResult(await tool(mcp, name, { ...scope, ...args }));
+    parseToolResult(await raw(name, args));
   const start = () => call("start_session", { agentId: "fake", model: "pro" });
   const close = async () => {
     await mcp.close();
@@ -103,8 +105,48 @@ async function localSession() {
     await server.close();
     await rm(temp, { recursive: true, force: true });
   };
-  return { store, call, start, close, manager, audit, prompts, scopeKey };
+  return { store, raw, call, start, close, manager, audit, prompts, scopeKey };
 }
+
+test("preview and doctor are reserved for new names, but existing names can still be addressed", async () => {
+  const s = await localSession();
+  try {
+    for (const sessionName of ["preview", "DoCtOr"]) {
+      const result = await s.raw("start_session", {
+        agentId: "fake",
+        sessionName,
+      });
+      assert.match(failed(result), /invalid_session_name/);
+    }
+    assert.deepEqual(await promptLines(s.audit), []);
+    await s.start();
+    for (const name of ["doctor", "PreView"]) {
+      const result = await s.raw("rename_session", { target: "A", name });
+      assert.match(failed(result), /invalid_session_name/);
+    }
+    await s.store.update(s.scopeKey, (book) => {
+      book.sessions.A.name = "preview";
+      return book;
+    });
+    const before = await s.store.read(s.scopeKey);
+    const status = await s.call("get_session", {
+      target: "preview",
+      includePromptText: false,
+    });
+    assert.equal(status.label, "A");
+    assert.deepEqual(await s.store.read(s.scopeKey), before);
+    await s.call("rename_session", {
+      target: "preview",
+      name: "chapter review",
+    });
+    assert.equal(
+      (await s.store.read(s.scopeKey))?.sessions.A.name,
+      "chapter review",
+    );
+  } finally {
+    await s.close();
+  }
+});
 
 test(
   "load waits for an exiting local owner and resumes its downstream session once",

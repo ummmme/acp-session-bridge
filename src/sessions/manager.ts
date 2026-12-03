@@ -359,13 +359,15 @@ export class SessionManager {
   /** Persist reservation before dispatch; this path never retries or replays. */
   async sendManagedPrompt(
     sessionId: string,
-    text: string,
+    text: string | (() => string),
     acknowledgeUnknownOutcomeForPromptId?: string,
   ): Promise<PromptHandle> {
     const session = this.requireSession(sessionId);
     if (!session.journal) {
       if (acknowledgeUnknownOutcomeForPromptId !== undefined)
         throw new Error("Cannot acknowledge an unbound session journal");
+      if (typeof text !== "string")
+        throw new Error("Deferred prompt text requires a managed session");
       return this.beginPrompt(sessionId, text);
     }
     if (session.promptActive || session.reserving)
@@ -393,14 +395,16 @@ export class SessionManager {
         store,
         binding,
         async (promptId) => {
+          let promptText: string;
           try {
             this.requireSession(sessionId);
             beforeDispatch?.();
+            promptText = typeof text === "function" ? text() : text;
           } catch (error) {
             await recordTurnState(store, binding, promptId, "not_sent");
             throw error;
           }
-          return this.beginPromptRecord(session, text, promptId, {
+          return this.beginPromptRecord(session, promptText, promptId, {
             store,
             binding,
           });

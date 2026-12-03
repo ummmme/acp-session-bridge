@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.5.0
+
+- Add `/gemini preview <request>` to inspect, revise or discard the exact question and source material before sending it. A confirmed preview is sent once in its original conversation and project; ordinary `/gemini` requests keep their direct-send behavior.
+
 ## 0.4.3
 
 - Add the read-only MCP tool `get_bridge_info`. It reports the running server's name and version, even when the host registers it under a different name.

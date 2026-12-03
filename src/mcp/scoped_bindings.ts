@@ -102,6 +102,28 @@ export class ScopedBindings {
     };
   }
 
+  assertSessionScope(
+    manager: SessionManager,
+    scope: ConversationScope,
+    conversation: string,
+    id: string,
+  ): void {
+    const handle = this.handles.get(id);
+    if (
+      !handle ||
+      handle.conversation !== conversation ||
+      handle.reservation.key !== scope.scopeKey
+    )
+      throw new ScopeConflict("session_identity_mismatch");
+    const snapshot = manager.getSessionSnapshot(id);
+    if (
+      snapshot.id !== id ||
+      snapshot.cwd !== handle.reservation.entry.sessionCwd ||
+      snapshot.processExit
+    )
+      throw new ScopeConflict("session_identity_mismatch");
+  }
+
   async observe(
     manager: SessionManager,
     conversation: string,

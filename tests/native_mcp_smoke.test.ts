@@ -154,8 +154,8 @@ test(
         const listing = await read();
         const tools = (listing.result as { tools?: unknown[] } | undefined)
           ?.tools;
-        if (listing.id !== 2 || tools?.length !== 18) {
-          throw new Error("Native MCP tools/list did not return 18 tools");
+        if (listing.id !== 2 || tools?.length !== 20) {
+          throw new Error("Native MCP tools/list did not return 20 tools");
         }
         await writer.close();
         const status = await Promise.race([

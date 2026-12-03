@@ -53,6 +53,17 @@ function findLabel(book: ScopeBook, target?: string) {
     fail("unknown_session_label")
   );
 }
+const reservedNames = new Set([
+  "new",
+  "list",
+  "use",
+  "close",
+  "status",
+  "rename",
+  "config",
+  "doctor",
+  "preview",
+]);
 function validName(name: string) {
   return (
     name.trim() === name &&
@@ -60,9 +71,7 @@ function validName(name: string) {
     name.length <= 120 &&
     !/^[A-Z]+$/.test(name) &&
     !/[\p{Cc}]/u.test(name) &&
-    !["new", "list", "use", "close", "status", "rename", "config"].includes(
-      name.toLowerCase(),
-    )
+    !reservedNames.has(name.toLowerCase())
   );
 }
 function assertName(book: ScopeBook, name: string, except?: string) {

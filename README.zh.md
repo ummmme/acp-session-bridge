@@ -2,7 +2,7 @@
 
 把 Claude Code 和 Gemini 连起来的本地桥接工具，复用本机已登录的 Antigravity CLI（`agy`）调用 Gemini。在 Claude Code 里输入 `/gemini`，就能让 Gemini 评审刚讨论的方案或代码，接着追问，或另开一个会话听取独立意见。
 
-[English README](./README.md) · [下载 v0.4.3](https://github.com/ummmme/acp-session-bridge/releases/tag/v0.4.3)
+[English README](./README.md) · [下载 v0.5.0](https://github.com/ummmme/acp-session-bridge/releases/tag/v0.5.0)
 
 ```text
 /gemini 看看刚才的方案：用总点击次数除以会话数作为点击率，有什么问题？
@@ -39,14 +39,14 @@ agy help acp
 
 ### 1. 下载并解压到固定目录
 
-在 [v0.4.3 Releases](https://github.com/ummmme/acp-session-bridge/releases/tag/v0.4.3) 的 **Assets** 中下载对应平台的压缩包：
+在 [v0.5.0 Releases](https://github.com/ummmme/acp-session-bridge/releases/tag/v0.5.0) 的 **Assets** 中下载对应平台的压缩包：
 
 | 平台 | 压缩包 |
 | --- | --- |
-| Apple 芯片 Mac（M 系列） | `acp-session-bridge-0.4.3-macos-arm64.tar.gz` |
-| Intel Mac | `acp-session-bridge-0.4.3-node.zip`（需 Node.js >= 24.12.0） |
-| Linux x86_64 | `acp-session-bridge-0.4.3-linux-x86_64.tar.gz` |
-| Windows x86_64 | `acp-session-bridge-0.4.3-windows-x86_64.zip` |
+| Apple 芯片 Mac（M 系列） | `acp-session-bridge-0.5.0-macos-arm64.tar.gz` |
+| Intel Mac | `acp-session-bridge-0.5.0-node.zip`（需 Node.js >= 24.12.0） |
+| Linux x86_64 | `acp-session-bridge-0.5.0-linux-x86_64.tar.gz` |
+| Windows x86_64 | `acp-session-bridge-0.5.0-windows-x86_64.zip` |
 
 从 v0.4.2 起，下载文件统一以 `acp-session-bridge` 开头。包内可执行文件和 Skill 名称保持不变；升级时沿用原安装目录即可保留已有 MCP 注册。
 
@@ -57,12 +57,12 @@ agy help acp
 
 ```sh
 # macOS（Intel Mac 请替换为 Node ZIP 对应的 .sha256 文件名）
-shasum -a 256 -c acp-session-bridge-0.4.3-macos-arm64.tar.gz.sha256
+shasum -a 256 -c acp-session-bridge-0.5.0-macos-arm64.tar.gz.sha256
 ```
 
 ```sh
 # Linux
-sha256sum -c acp-session-bridge-0.4.3-linux-x86_64.tar.gz.sha256
+sha256sum -c acp-session-bridge-0.5.0-linux-x86_64.tar.gz.sha256
 ```
 
 输出 `OK` 即校验通过。
@@ -71,7 +71,7 @@ sha256sum -c acp-session-bridge-0.4.3-linux-x86_64.tar.gz.sha256
 
 将压缩包解压到一个**固定目录**，并在终端进入该目录（目录下应能看到 `skills/`）。Claude Code 会从这个路径启动服务，注册后移动或删除目录会导致连接失败。
 
-macOS 原生包未做 Apple 公证；如果系统阻止启动，改用 `acp-session-bridge-0.4.3-node.zip`。
+macOS 原生包未做 Apple 公证；如果系统阻止启动，改用 `acp-session-bridge-0.5.0-node.zip`。
 
 ### 2. 安装 Skill 并配置 `agy`
 
@@ -137,7 +137,7 @@ claude mcp get acp-session-bridge
 先完成「前置条件」检查。在 PowerShell 中进入下载目录，如需核对完整性：
 
 ```powershell
-$archive = 'acp-session-bridge-0.4.3-windows-x86_64.zip'
+$archive = 'acp-session-bridge-0.5.0-windows-x86_64.zip'
 $expected = ((Get-Content "$archive.sha256" -Raw).Trim() -split '\s+')[0]
 if ((Get-FileHash $archive -Algorithm SHA256).Hash -ne $expected) { throw 'SHA-256 校验失败' }
 ```
@@ -175,12 +175,15 @@ claude mcp get acp-session-bridge
 | 命令 | 作用 |
 | --- | --- |
 | `/gemini <问题>` | 在当前项目的活跃会话中提问或追问；首次调用自动创建会话 |
+| `/gemini preview <请求>` | 先看问题和引用原文，不向 Gemini 发题。可直接回复「展开全文」「换成第二稿」「不发了」或「就用这版，发吧」。 |
 | `/gemini new <问题>` | 另开一个独立会话（不带入旧会话上下文），按 `A`、`B` 依次编号 |
 | `/gemini list` | 查看当前 Claude 对话在本项目的会话列表及选中的讨论 |
-| `/gemini doctor`（0.4.3 Skill） | 查看本窗口的 MCP 注册名、服务端提供的运行名称与版本，以及会话列表查询结果；不向 Gemini 发题 |
+| `/gemini doctor`（0.4.3+ Skill） | 查看本窗口的 MCP 注册名、服务端提供的运行名称与版本，以及会话列表查询结果；不向 Gemini 发题 |
 | `/gemini use <标签>` | 切换到指定会话（如 `/gemini use A`），下一句 `/gemini` 会接着该会话聊 |
 | `/gemini close [标签]` | 关闭空闲会话（如 `/gemini close B`，省略标签时关闭当前空闲会话）；如果正在回答或等待审批，任务会保留 |
 | `/gemini config set server <名称>` | 指向自定义名称注册的 MCP 服务 |
+
+**先核对再发：** 输入 `/gemini preview 你来评审一下 GPT 写的第一章`。短文展示全文，长文展示问题、原文首尾和可识别的章节信息。回复「展开全文」可查看实际待发送文字；回复「就用这版，发吧」才会发出完整原文。每个 Claude 对话在每个项目只保留一份未发送草稿，替换或重连桥接器后须确认新的预览。普通 `/gemini` 无需这一步。
 
 **恢复讨论：** 用 `claude --resume` 回到原对话和项目，普通 `/gemini <问题>` 会接回上次选中的讨论。用 `/gemini rename B 测试方案` 命名，或用 `/gemini status` 查看书签和实时状态；查看状态不会启动助手。上一轮结果未知时，先核对工作区，再确认是否发送新问题。桥接器不会重发旧题。
 
@@ -202,7 +205,7 @@ claude mcp get acp-session-bridge
 
 ## 常见问题
 
-**一个窗口可用，另一个提示升级**：用 0.4.3 Skill 在出问题的窗口运行 `/gemini doctor`。连接器名是宿主的 MCP 注册名，`acp-mcp` 是服务端名称。连到 0.4.2 时可以显示“版本未提供，会话查询成功”，列表为空也属于成功。如果缺少作用域参数，先在本窗口重连该注册项，或退出后用 `claude --resume` 恢复原对话；仍有问题时，先核对该注册项指向的程序和参数，再决定是否升级。如果 `doctor` 已读到新版运行版本，但恢复的对话仍显示旧参数，可在已重连的原对话中手动 `/compact` 后再查。该操作会压缩对话上下文；无需清空或新建对话。
+**一个窗口可用，另一个提示升级**：用 0.4.3+ Skill 在出问题的窗口运行 `/gemini doctor`。连接器名是宿主的 MCP 注册名，`acp-mcp` 是服务端名称。连到 0.4.2 时可以显示“版本未提供，会话查询成功”，列表为空也属于成功。如果缺少作用域参数，先在本窗口重连该注册项，或退出后用 `claude --resume` 恢复原对话；仍有问题时，先核对该注册项指向的程序和参数，再决定是否升级。如果 `doctor` 已读到新版运行版本，但恢复的对话仍显示旧参数，可在已重连的原对话中手动 `/compact` 后再查。该操作会压缩对话上下文；无需清空或新建对话。
 
 **输入 `/gemini` 提示找不到命令**：确认 `~/.claude/skills/gemini/SKILL.md` 存在，然后退出并恢复原 Claude 对话以重新加载 Skill。
 
