@@ -80,6 +80,12 @@ const expectedAnnotations: Record<
     idempotentHint: true,
     openWorldHint: true,
   },
+  get_last_prompt: {
+    readOnlyHint: true,
+    destructiveHint: false,
+    idempotentHint: true,
+    openWorldHint: false,
+  },
   list_sessions: {
     readOnlyHint: true,
     destructiveHint: false,

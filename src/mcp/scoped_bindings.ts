@@ -34,6 +34,25 @@ function observedTurn(entry: Entry, snapshot?: SessionSnapshot) {
           : undefined,
     };
   }
+  if (
+    prompt &&
+    snapshot?.id === entry.sessionId &&
+    prompt.id === entry.lastPrompt?.promptId &&
+    prompt.state === "running" &&
+    prompt.cancelDispatch
+  ) {
+    return {
+      lastPrompt: prompt.cancelRequested
+        ? { promptId: prompt.id, state: "cancel_requested" }
+        : entry.lastPrompt,
+      cancelRequested: !!prompt.cancelRequested,
+      cancelDispatch: prompt.cancelDispatch,
+      bookmarkPersistence:
+        prompt.bookmarkPersistence?.saved === false
+          ? prompt.bookmarkPersistence
+          : undefined,
+    };
+  }
   return { lastPrompt: entry.lastPrompt };
 }
 
@@ -50,6 +69,9 @@ export class ScopedBindings {
   >();
   constructor(store?: ScopeStore) {
     this.sessions = new ScopedSessions(store);
+  }
+  isBound(id: string) {
+    return this.handles.has(id);
   }
   checkHandle(id: string, conversation?: string) {
     if (
@@ -73,19 +95,45 @@ export class ScopedBindings {
     }
   }
 
+  canAutoName(manager: SessionManager, entry: Entry, promptId: string) {
+    const id = entry.sessionId;
+    if (!id || !this.sessions.isOwnedHere(entry)) return false;
+    const r = this.handles.get(id)?.reservation;
+    const live = manager.reusableSnapshot(id);
+    return (
+      !!r &&
+      r.previous === null &&
+      r.owner.ownerEpoch === entry.owner.ownerEpoch &&
+      !!live &&
+      !live.promptActive &&
+      live.prompt?.id === promptId &&
+      live.prompt.stopReason === "end_turn" &&
+      live.prompt.state === "completed" &&
+      manager.liveActivity(id).dispatchCount === 1
+    );
+  }
+
   describe(manager: SessionManager, entry: Entry, snapshot?: SessionSnapshot) {
     const retiring = snapshot && manager.teardownTask(snapshot.id);
     let status: string = entry.status;
     if (retiring) status = "retiring";
     else if (!snapshot && status === "live") status = "owner_unverified";
     else if (snapshot && !snapshot.processExit) {
-      status = snapshot.pendingPermissions.length
-        ? "awaiting_approval"
-        : snapshot.promptActive
-          ? "running"
-          : "idle";
+      status =
+        snapshot.prompt?.state === "running" && snapshot.prompt.cancelRequested
+          ? "cancel_requested"
+          : snapshot.pendingPermissions.length
+            ? "awaiting_approval"
+            : snapshot.promptActive
+              ? "running"
+              : "idle";
     }
     return {
+      updatedAt: entry.updatedAt,
+      activity:
+        snapshot && !snapshot.processExit && !retiring
+          ? manager.liveActivity(snapshot.id)
+          : undefined,
       name: entry.name,
       agentId: entry.agentId,
       acpSessionId: entry.acpSessionId,

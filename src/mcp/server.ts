@@ -1889,7 +1889,7 @@ export function createMcpServer(
           prompt = await manager.sendManagedPrompt(
             sessionId,
             () => {
-              const text = previews.take(scope.scopeKey, previewId);
+              const text = previews.takePayload(scope.scopeKey, previewId);
               consumed = true;
               return text;
             },
@@ -2142,6 +2142,112 @@ export function createMcpServer(
     },
   );
   server.registerTool(
+    "get_last_prompt",
+    {
+      description:
+        "Read the latest scoped driver input, not a reply or proof of delivery. Memory only. Pin promptId when paging by Unicode code points.",
+      annotations: {
+        title: "Read latest ACP input",
+        readOnlyHint: true,
+        destructiveHint: false,
+        idempotentHint: true,
+        openWorldHint: false,
+      },
+      inputSchema: z.strictObject({
+        clientConversationId: z.string().min(1),
+        cwd: z.string().min(1),
+        projectRoot: z.string().optional(),
+        target: z.string().optional(),
+        promptId: z.string().min(1).optional(),
+        offset: z.number().int().nonnegative().optional(),
+        limit: z.number().int().min(1).max(8000).optional(),
+      }),
+    },
+    async ({
+      clientConversationId,
+      cwd,
+      projectRoot,
+      target,
+      promptId,
+      offset,
+      limit,
+    }) => {
+      try {
+        const scope = await scoped.sessions.scope(
+          clientConversationId,
+          cwd,
+          projectRoot,
+        );
+        const { entry, label } = await scoped.sessions.lookup(scope, target);
+        const live = scoped.localSnapshot(manager, entry);
+        if (
+          !live ||
+          live.processExit ||
+          manager.teardownTask(live.id) ||
+          entry.status !== "live"
+        )
+          throw new Error("last_input_unavailable");
+        scoped.assertSessionScope(
+          manager,
+          scope,
+          clientConversationId,
+          live.id,
+        );
+        if ((offset !== undefined || limit !== undefined) && !promptId)
+          throw new Error("prompt_id_required");
+        const { text, ...info } = manager.lastInput(live.id, promptId);
+        const metadata = {
+          label,
+          name: entry.name,
+          ...info,
+          source: info.questionCodePoints === undefined ? "direct" : "preview",
+        };
+        if (text === undefined)
+          return {
+            isError: true,
+            content: [
+              {
+                type: "text",
+                text: JSON.stringify({
+                  ...metadata,
+                  errorCode: "last_input_too_large",
+                  message: "Input exceeds the in-memory limit",
+                }),
+              },
+            ],
+          };
+        const points = Array.from(text);
+        const start = offset ?? 0;
+        if (start > points.length) throw new Error("invalid_offset");
+        const end = Math.min(points.length, start + (limit ?? 2000));
+        const body =
+          offset === undefined && limit === undefined && points.length > 1200
+            ? {
+                complete: false,
+                textStart: points.slice(0, 360).join(""),
+                textEnd: points.slice(-360).join(""),
+              }
+            : {
+                complete: start === 0 && end === points.length,
+                text: points.slice(start, end).join(""),
+                offset: start,
+                nextOffset: end < points.length ? end : null,
+              };
+        const result = {
+          ...metadata,
+          totalCodePoints: points.length,
+          ...body,
+        };
+        return { content: [{ type: "text", text: JSON.stringify(result) }] };
+      } catch (error) {
+        return {
+          isError: true,
+          content: [{ type: "text", text: String(error) }],
+        };
+      }
+    },
+  );
+  server.registerTool(
     "cancel_prompt",
     {
       description: "Cancel a running prompt using ACP session/cancel",
@@ -2152,10 +2258,53 @@ export function createMcpServer(
         idempotentHint: true,
         openWorldHint: true,
       },
-      inputSchema: { sessionId: z.string(), promptId: z.string() },
+      inputSchema: z.strictObject({
+        sessionId: z.string().min(1),
+        promptId: z.string().min(1),
+        clientConversationId: z.string().min(1).optional(),
+        cwd: z.string().min(1).optional(),
+        projectRoot: z.string().optional(),
+        target: z.string().optional(),
+      }),
     },
-    async ({ sessionId, promptId }) => {
+    async ({
+      sessionId,
+      promptId,
+      clientConversationId,
+      cwd,
+      projectRoot,
+      target,
+    }) => {
       try {
+        if (
+          scoped.isBound(sessionId) ||
+          clientConversationId !== undefined ||
+          cwd !== undefined ||
+          target !== undefined ||
+          projectRoot !== undefined
+        ) {
+          if (!clientConversationId || !cwd)
+            throw new Error("bookmark_scope_required");
+          const scope = await scoped.sessions.scope(
+            clientConversationId,
+            cwd,
+            projectRoot,
+          );
+          const { entry } = await scoped.sessions.lookup(scope, target);
+          if (
+            entry.status !== "live" ||
+            entry.sessionId !== sessionId ||
+            !scoped.sessions.isOwnedHere(entry) ||
+            entry.lastPrompt?.promptId !== promptId
+          )
+            throw new Error("session_identity_mismatch");
+          scoped.assertSessionScope(
+            manager,
+            scope,
+            clientConversationId,
+            sessionId,
+          );
+        }
         const p = await manager.cancelPrompt(sessionId, promptId);
         return {
           content: [
@@ -2164,6 +2313,9 @@ export function createMcpServer(
               text: JSON.stringify({
                 promptId,
                 state: p.state,
+                cancelRequested: p.cancelRequested,
+                cancelDispatch: p.cancelDispatch,
+                bookmarkPersistence: p.bookmarkPersistence,
                 stopReason: p.stopReason,
               }),
             },
@@ -2177,7 +2329,8 @@ export function createMcpServer(
   server.registerTool(
     "list_sessions",
     {
-      description: "List managed ACP sessions",
+      description:
+        "List managed ACP sessions. includeCapacity returns {sessions,capacity} with process-wide occupied slots and limit.",
       annotations: {
         title: "List ACP sessions",
         readOnlyHint: true,
@@ -2186,12 +2339,14 @@ export function createMcpServer(
         openWorldHint: false,
       },
       inputSchema: {
+        includeCapacity: z.boolean().optional(),
         clientConversationId: z.string().optional(),
         cwd: z.string().optional(),
         projectRoot: z.string().optional(),
       },
     },
     async ({
+      includeCapacity,
       clientConversationId,
       cwd,
       projectRoot,
@@ -2237,7 +2392,18 @@ export function createMcpServer(
             };
           });
         }
-        return { content: [{ type: "text", text: JSON.stringify(rows) }] };
+        return {
+          content: [
+            {
+              type: "text",
+              text: JSON.stringify(
+                includeCapacity
+                  ? { sessions: rows, capacity: manager.capacity() }
+                  : rows,
+              ),
+            },
+          ],
+        };
       } catch (e) {
         return { isError: true, content: [{ type: "text", text: String(e) }] };
       }
@@ -2315,6 +2481,8 @@ export function createMcpServer(
                 model: observed?.model,
                 thoughtConfig: observed?.thoughtConfig,
                 lastPrompt: observed?.lastPrompt,
+                activity: observed?.activity,
+                updatedAt: observed?.updatedAt,
                 promptActive: s.promptActive,
                 agentId: s.agentId,
                 cwd: s.cwd,
@@ -2331,6 +2499,8 @@ export function createMcpServer(
                   ? {
                       id: s.prompt.id,
                       state: s.prompt.state,
+                      cancelRequested: s.prompt.cancelRequested,
+                      cancelDispatch: s.prompt.cancelDispatch,
                       ...(includePromptText ? { text: s.prompt.text } : {}),
                       stopReason: s.prompt.stopReason,
                       textTruncated: s.prompt.textTruncated,
@@ -2486,16 +2656,30 @@ export function createMcpServer(
         projectRoot: z.string().optional(),
         target: z.string().optional(),
         name: z.string(),
+        ifUnnamedAfterPromptId: z.string().min(1).optional(),
       },
     },
-    async ({ clientConversationId, cwd, projectRoot, target, name }) => {
+    async ({
+      clientConversationId,
+      cwd,
+      projectRoot,
+      target,
+      name,
+      ifUnnamedAfterPromptId,
+    }) => {
       try {
         const scope = await scoped.sessions.scope(
           clientConversationId,
           cwd,
           projectRoot,
         );
-        const result = await scoped.sessions.rename(scope, target, name);
+        const result = await scoped.sessions.rename(
+          scope,
+          target,
+          name,
+          ifUnnamedAfterPromptId,
+          (entry, id) => scoped.canAutoName(manager, entry, id),
+        );
         return { content: [{ type: "text", text: JSON.stringify(result) }] };
       } catch (e) {
         return { isError: true, content: [{ type: "text", text: String(e) }] };

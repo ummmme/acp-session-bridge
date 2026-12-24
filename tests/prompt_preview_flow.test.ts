@@ -6,7 +6,7 @@ import process from "node:process";
 import { test } from "node:test";
 import { fileURLToPath } from "node:url";
 import { resolveConversationScope } from "../src/bookmarks/scope.ts";
-import { ScopeStore } from "../src/bookmarks/store.ts";
+import { BookmarkError, ScopeStore } from "../src/bookmarks/store.ts";
 import { createMcpServer } from "../src/mcp/server.ts";
 import { SessionManager } from "../src/sessions/manager.ts";
 import { connectMcp, parseToolResult } from "./helpers/mcp_wire.ts";
@@ -165,7 +165,7 @@ test("large preview edits only the question, inspects metadata, pages exactly, a
   const h = await createHarness(temp, store, promptPath, auditPath);
   const scope = scopedArgs(temp, "claude-preview-完整文本");
   const oldQuestion = "请校对第一稿。";
-  const question = "请逐段比较第二稿，并指出版本差异。";
+  const question = "请逐段比较第二稿，并指出版本差异。🚀".repeat(30);
   const middleMarker = "【中段标记：synthetic-v2-正文不可出现在inspect中】";
   const material = `${"前置材料：保留原始空白  \t与 Unicode 🚀。\r\n\r\n".repeat(700)}${middleMarker}\r\n${"后续材料：原文按字节顺序传递🧪。\r\n\r\n".repeat(700)}结尾：確認。`;
   const expected = `${question}\n\n${material}`;
@@ -268,6 +268,29 @@ test("large preview edits only the question, inspects metadata, pages exactly, a
       promptPath,
       `${session.acpSessionId}\t${expected}\n`,
     );
+    const summary = parseToolResult(await h.call("get_last_prompt", scope));
+    assert.equal(summary.source, "preview");
+    assert.equal(summary.questionCodePoints, Array.from(question).length);
+    assert.equal(
+      summary.textStart,
+      Array.from(expected).slice(0, 360).join(""),
+    );
+    assert.ok(!JSON.stringify(summary).includes(middleMarker));
+    let cursor: number | null = 0;
+    let full = "";
+    while (cursor !== null) {
+      const page = parseToolResult(
+        await h.call("get_last_prompt", {
+          ...scope,
+          promptId: summary.promptId,
+          offset: cursor,
+          limit: 8000,
+        }),
+      );
+      full += page.text;
+      cursor = page.nextOffset as number | null;
+    }
+    assert.equal(full, expected);
     assert.match(await fileText(auditPath), /^spawn \d+\n/);
     structuredError(
       await h.call("send_prompt_preview", {
@@ -621,7 +644,13 @@ test("an active ACP round is reused rather than replaying a confirmed preview", 
   );
   const scope = scopedArgs(temp, "claude-preview-active-round");
   try {
-    const session = await startScoped(h, scope);
+    const session = parseToolResult(
+      await h.call("start_session", {
+        ...scope,
+        agentId: "fake",
+        permissionPolicy: "operator",
+      }),
+    ) as { sessionId: string };
     const previewId = await prepare(h, scope, "不要插入活动轮次", "预览材料");
     const active = parseToolResult(
       await h.call("prompt", {
@@ -650,7 +679,75 @@ test("an active ACP round is reused rather than replaying a confirmed preview", 
       active.promptId,
       "preview confirmation started a second downstream turn",
     );
-    await h.manager.cancelPrompt(session.sessionId, String(active.promptId));
+    const ids = { sessionId: session.sessionId, promptId: active.promptId };
+    assert.match(
+      failed(await h.call("cancel_prompt", ids)),
+      /bookmark_scope_required/,
+    );
+    const last = parseToolResult(await h.call("get_last_prompt", scope));
+    assert.equal(last.text, "active stream");
+    assert.equal(last.promptId, active.promptId);
+    failed(
+      await h.call("cancel_prompt", {
+        ...scope,
+        ...ids,
+        clientConversationId: "other",
+      }),
+    );
+    failed(
+      await h.call("cancel_prompt", { ...scope, ...ids, promptId: "old" }),
+    );
+    assert.equal(
+      h.manager.getSessionSnapshot(session.sessionId).promptActive,
+      true,
+    );
+    const cancelled = parseToolResult(
+      await h.call("cancel_prompt", { ...scope, ...ids }),
+    );
+    assert.equal(cancelled.state, "cancelled");
+    assert.equal(cancelled.stopReason, "cancelled");
+    assert.equal(
+      parseToolResult(await h.call("get_last_prompt", scope)).state,
+      "cancelled",
+    );
+    const next = parseToolResult(
+      await h.call("prompt", {
+        sessionId: session.sessionId,
+        clientConversationId: scope.clientConversationId,
+        text: "metrics permission",
+        wait: true,
+      }),
+    );
+    const status = async () =>
+      parseToolResult(
+        await h.call("get_session", { ...scope, includePromptText: false }),
+      );
+    const pending = (await status()).pendingPermissions as { id: string }[];
+    assert.equal(pending.length, 1);
+    failed(await h.call("cancel_prompt", { ...scope, ...ids }));
+    parseToolResult(
+      await h.call("resolve_permission", {
+        sessionId: session.sessionId,
+        permissionId: pending[0].id,
+        optionId: "reject",
+      }),
+    );
+    await h.manager.waitForPromptCompletion(
+      session.sessionId,
+      String(next.promptId),
+    );
+    const activity = (await status()).activity as {
+      dispatchCount: number;
+      lastDispatch: {
+        toolCalls: number;
+        rejectedPermissions: number;
+        durationMs: number;
+      };
+    };
+    assert.equal(activity.dispatchCount, 2);
+    assert.equal(activity.lastDispatch.toolCalls, 1);
+    assert.equal(activity.lastDispatch.rejectedPermissions, 1);
+    assert.ok(activity.lastDispatch.durationMs >= 0);
   } finally {
     await h.close();
     await rm(temp, { recursive: true, force: true });
@@ -761,5 +858,303 @@ test("restart drops drafts, uncertain or active turns are not replayed, and ordi
   } finally {
     await h.close();
     await rm(temp, { recursive: true, force: true });
+  }
+});
+
+test("last input is scoped, pinned, bounded and absent from status, bookmarks and restarted bridge", async () => {
+  const temp = await mkdtemp(join(tmpdir(), "acp-last-"));
+  const store = new ScopeStore(join(temp, "scopes"));
+  const open = () =>
+    createHarness(temp, store, join(temp, "log"), join(temp, "audit"));
+  let h = await open();
+  const scope = scopedArgs(temp, "scope-a");
+  const text = "private-marker\r\n🚀\n\nsecond paragraph";
+  try {
+    const { sessionId } = await startScoped(h, scope);
+    const send = (text: string) =>
+      h.call("prompt", {
+        sessionId,
+        clientConversationId: scope.clientConversationId,
+        text,
+      });
+    const last = (args: Record<string, unknown> = {}) =>
+      h.call("get_last_prompt", { ...scope, ...args });
+    assert.match(failed(await last()), /last_input_unavailable/);
+    const sent = parseToolResult(await send(text));
+    const first = parseToolResult(await last());
+    assert.equal(first.text, text);
+    assert.equal(first.promptId, sent.promptId);
+    assert.equal(first.source, "direct");
+    const title = {
+      ...scope,
+      target: "A",
+      name: "Review notes",
+      ifUnnamedAfterPromptId: first.promptId,
+    };
+    assert.match(
+      failed(
+        await h.call("rename_session", {
+          ...title,
+          ifUnnamedAfterPromptId: "old",
+        }),
+      ),
+      /auto_name_conflict/,
+    );
+    parseToolResult(await h.call("rename_session", title));
+    parseToolResult(
+      await h.call("rename_session", { ...scope, target: "A", name: "Manual" }),
+    );
+    assert.match(
+      failed(await h.call("rename_session", title)),
+      /auto_name_conflict/,
+    );
+    assert.equal(parseToolResult(await last()).name, "Manual");
+    failed(await last({ clientConversationId: "foreign" }));
+    const other = join(temp, "other");
+    await mkdir(other);
+    failed(await last({ cwd: other, projectRoot: other }));
+    assert.match(failed(await last({ offset: 0 })), /prompt_id_required/);
+    assert.match(failed(await last({ limit: 1 })), /prompt_id_required/);
+    failed(await last({ offset: 1 }));
+    failed(await last({ limit: 8001 }));
+    const info = parseToolResult(
+      await h.call("get_session", { ...scope, includePromptText: false }),
+    );
+    assert.equal((info.activity as { dispatchCount: number }).dispatchCount, 1);
+    const list = parseToolResult(
+      await h.call("list_sessions", { ...scope, includeCapacity: true }),
+    );
+    assert.deepEqual(list.capacity, { occupied: 1, limit: 20 });
+    const book = await store.read(
+      (await resolveConversationScope(scope)).scopeKey,
+    );
+    assert.ok(!JSON.stringify([info, list, book]).includes("private-marker"));
+    await startScoped(h, scope);
+    failed(await last());
+    assert.equal(parseToolResult(await last({ target: "A" })).text, text);
+    parseToolResult(await send("replacement"));
+    assert.match(
+      failed(await last({ target: "A", promptId: first.promptId })),
+      /last_input_changed/,
+    );
+    parseToolResult(await send("x".repeat(65537)));
+    const large = structuredError(
+      await last({ target: "A" }),
+      "last_input_too_large",
+    );
+    assert.equal(large.label, "A");
+    assert.equal(large.source, "direct");
+    assert.equal(large.state, "completed");
+    assert.equal(typeof large.promptId, "string");
+    assert.equal(typeof large.dispatchedAt, "number");
+    assert.ok(!("text" in large));
+    parseToolResult(await send(text));
+    await h.close();
+    h = await open();
+    assert.match(failed(await last({ target: "A" })), /last_input_unavailable/);
+  } finally {
+    await h.close();
+    await rm(temp, { recursive: true, force: true });
+  }
+});
+
+async function controlsFixture() {
+  const temp = await mkdtemp(join(tmpdir(), "acp-controls-"));
+  const store = new ScopeStore(join(temp, "scopes"));
+  const h = await createHarness(
+    temp,
+    store,
+    join(temp, "log"),
+    join(temp, "audit"),
+    activeFixture,
+  );
+  const scope = scopedArgs(temp, "controls");
+  const raw = (name: string, args: Record<string, unknown> = {}) =>
+    h.call(name, { ...scope, ...args });
+  const call = async (name: string, args: Record<string, unknown> = {}) =>
+    parseToolResult(await raw(name, args));
+  const start = async (prompt?: string) =>
+    (
+      await call("start_session", {
+        agentId: "fake",
+        permissionPolicy: "deny_all",
+        prompt,
+      })
+    ).sessionId as string;
+  const send = async (sessionId: string, text: string, wait = true) =>
+    parseToolResult(
+      await h.call("prompt", {
+        sessionId,
+        text,
+        wait,
+        clientConversationId: scope.clientConversationId,
+      }),
+    );
+  return {
+    store,
+    h,
+    scope,
+    raw,
+    call,
+    start,
+    send,
+    close: async () => {
+      await h.close();
+      await rm(temp, { recursive: true, force: true });
+    },
+  };
+}
+
+test("non-current cancellation survives write failure, timeout and concurrent requests with a single dispatch", async () => {
+  const f = await controlsFixture();
+  let release: (() => void) | undefined;
+  try {
+    const id = await f.start();
+    const driver = f.h.manager["requireSession"](id).driver;
+    const reply = Promise.withResolvers<string>();
+    release = () => reply.resolve("cancelled");
+    let count = 0;
+    driver.prompt = () => reply.promise;
+    driver.cancel = async () => {
+      count++;
+    };
+    const active = await f.send(id, "wait", false);
+    const args = { sessionId: id, promptId: active.promptId };
+    await f.start();
+    failed(await f.raw("cancel_prompt", args));
+    assert.equal(count, 0);
+    const update = f.store.update.bind(f.store);
+    f.store.update = (key, mutate) =>
+      update(key, async (b) => {
+        const next = await mutate(b);
+        if (next.sessions.A.lastPrompt?.state === "cancel_requested")
+          throw new BookmarkError("bookmark_io");
+        return next;
+      });
+    const cancel = () => f.call("cancel_prompt", { ...args, target: "A" });
+    const [a, b] = await Promise.all([cancel(), cancel()]);
+    assert.deepEqual(a, b);
+    assert.equal(a.state, "running");
+    assert.equal(a.cancelRequested, true);
+    assert.equal(a.cancelDispatch, "submitted");
+    assert.deepEqual(a.bookmarkPersistence, {
+      saved: false,
+      errorCode: "bookmark_io",
+    });
+    await cancel();
+    assert.equal(count, 1);
+    const status = await f.call("get_session", {
+      target: "A",
+      includePromptText: false,
+    });
+    assert.equal(status.status, "cancel_requested");
+    assert.equal(
+      (status.prompt as { cancelRequested: boolean }).cancelRequested,
+      true,
+    );
+    const last = await f.call("get_last_prompt", { target: "A" });
+    assert.equal(last.state, "cancel_requested");
+    const rows = await f.call("list_sessions");
+    assert.ok(Array.isArray(rows));
+    assert.equal(rows[0].lastPrompt.state, "cancel_requested");
+    assert.equal(rows[1].current, true);
+    assert.equal(rows[1].status, "idle");
+    release();
+    await f.h.manager.waitForPromptCompletion(id, String(active.promptId));
+    assert.equal(
+      (await f.call("get_last_prompt", { target: "A" })).state,
+      "cancelled",
+    );
+  } finally {
+    release?.();
+    await f.close();
+  }
+});
+
+test("initial prompt, automatic rejection without reject option, and no auto naming on turn two or max_tokens", async () => {
+  const f = await controlsFixture();
+  try {
+    const id = await f.start("allow only");
+    const info = await f.call("get_last_prompt");
+    assert.equal(info.text, "allow only");
+    const activity = f.h.manager.liveActivity(id);
+    assert.equal(activity.dispatchCount, 1);
+    assert.equal(activity.lastDispatch?.rejectedPermissions, 1);
+    const second = await f.send(id, "empty response");
+    const title = (target: string, ifUnnamedAfterPromptId: unknown) =>
+      f.raw("rename_session", {
+        target,
+        name: "generated",
+        ifUnnamedAfterPromptId,
+      });
+    assert.match(
+      failed(await title("A", second.promptId)),
+      /auto_name_conflict/,
+    );
+    const other = await f.start();
+    const truncated = await f.send(other, "truncated");
+    assert.equal(truncated.stopReason, "max_tokens");
+    assert.match(
+      failed(await title("B", truncated.promptId)),
+      /auto_name_conflict/,
+    );
+    await f.call("rename_session", { target: "A", name: "manual" });
+    assert.match(
+      failed(await f.raw("rename_session", { target: "B", name: "manual" })),
+      /session_name_conflict/,
+    );
+    const third = await f.start();
+    const first = await f.send(third, "empty response");
+    await Promise.all([
+      title("C", first.promptId),
+      f.call("rename_session", { target: "C", name: "user choice" }),
+    ]);
+    assert.equal((await f.call("get_last_prompt")).name, "user choice");
+  } finally {
+    await f.close();
+  }
+});
+
+test("closing and exited handles hide inputs and keep process capacity accurate", async () => {
+  const f = await controlsFixture();
+  const gate = Promise.withResolvers<void>();
+  try {
+    const id = await f.start("empty response");
+    const other = await f.start();
+
+    const finish = f.h.manager["finishClose"].bind(f.h.manager);
+    f.h.manager["finishClose"] = async (...args) => {
+      await gate.promise;
+      return finish(...args);
+    };
+    const closing = f.h.manager.close(id);
+    const err = failed(await f.raw("get_last_prompt", { target: "A" }));
+    assert.match(err, /last_input_unavailable/);
+    assert.ok(!err.includes(id));
+    assert.deepEqual(
+      (await f.call("list_sessions", { includeCapacity: true })).capacity,
+      { occupied: 2, limit: 20 },
+    );
+    gate.resolve();
+    await closing;
+    assert.deepEqual(
+      (await f.call("list_sessions", { includeCapacity: true })).capacity,
+      { occupied: 1, limit: 20 },
+    );
+    await f.send(other, "process crash", false);
+    const until = Date.now() + 5000;
+    while (f.h.manager.hasSession(other) && Date.now() < until)
+      await new Promise((r) => setTimeout(r, 10));
+    assert.match(
+      failed(await f.raw("get_last_prompt", { target: "B" })),
+      /last_input_unavailable/,
+    );
+    assert.deepEqual(
+      (await f.call("list_sessions", { includeCapacity: true })).capacity,
+      { occupied: 0, limit: 20 },
+    );
+  } finally {
+    gate.resolve();
+    await f.close();
   }
 });

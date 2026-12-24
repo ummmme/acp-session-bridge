@@ -2,7 +2,7 @@
 
 A local bridge that connects Claude Code to Gemini using your existing Antigravity CLI (`agy`) sign-in. Type `/gemini` to get a second opinion on a plan or code change, ask follow-up questions in the same session, or start a separate review without losing the first conversation.
 
-[Download v0.5.0](https://github.com/ummmme/acp-session-bridge/releases/tag/v0.5.0) · [中文 README](./README.zh.md)
+[Download v0.6.0](https://github.com/ummmme/acp-session-bridge/releases/tag/v0.6.0) · [中文 README](./README.zh.md)
 
 ```text
 /gemini Review the plan we just discussed: what's wrong with defining CTR as total clicks divided by sessions?
@@ -11,6 +11,8 @@ A local bridge that connects Claude Code to Gemini using your existing Antigravi
 ```
 
 ## Features
+
+**Upgrading to 0.6:** Update the server and both Skills (`gemini` and `acp-mcp`) together, then reconnect open windows. Old two-ID calls cannot cancel bookmarked turns, including approval fallbacks. Submission is not confirmation; bookmark failures are reported separately.
 
 - **In-chat reviews**: Invoke `/gemini` directly inside Claude Code. Claude passes along the relevant context, and Gemini can read the project files you authorize—no terminal switching or manual copy-pasting.
 - **Session continuity**: Follow-up prompts in the same Claude Code conversation and project automatically continue the active Gemini session. Gemini stays idle between turns; closing a Gemini session does not close Claude Code.
@@ -39,14 +41,14 @@ You should see `Usage: agy acp` and help output. If you haven't signed in with y
 
 ### 1. Download and extract to a permanent directory
 
-Download the matching archive from the **Assets** section of [v0.5.0 Releases](https://github.com/ummmme/acp-session-bridge/releases/tag/v0.5.0):
+Download the matching archive from the **Assets** section of [v0.6.0 Releases](https://github.com/ummmme/acp-session-bridge/releases/tag/v0.6.0):
 
 | Platform | Archive |
 | --- | --- |
-| Apple Silicon Mac (M-series) | `acp-session-bridge-0.5.0-macos-arm64.tar.gz` |
-| Intel Mac | `acp-session-bridge-0.5.0-node.zip` (requires Node.js >= 24.12.0) |
-| Linux x86_64 | `acp-session-bridge-0.5.0-linux-x86_64.tar.gz` |
-| Windows x86_64 | `acp-session-bridge-0.5.0-windows-x86_64.zip` |
+| Apple Silicon Mac (M-series) | `acp-session-bridge-0.6.0-macos-arm64.tar.gz` |
+| Intel Mac | `acp-session-bridge-0.6.0-node.zip` (requires Node.js >= 24.12.0) |
+| Linux x86_64 | `acp-session-bridge-0.6.0-linux-x86_64.tar.gz` |
+| Windows x86_64 | `acp-session-bridge-0.6.0-windows-x86_64.zip` |
 
 Since v0.4.2 the download names start with `acp-session-bridge`. The executable and Skills keep their names. If you replace the files in the same installation directory, your existing MCP registration still works.
 
@@ -57,12 +59,12 @@ Run this in your download directory with the archive and its matching `.sha256` 
 
 ```sh
 # macOS (for Intel Mac, substitute the Node ZIP .sha256 filename)
-shasum -a 256 -c acp-session-bridge-0.5.0-macos-arm64.tar.gz.sha256
+shasum -a 256 -c acp-session-bridge-0.6.0-macos-arm64.tar.gz.sha256
 ```
 
 ```sh
 # Linux
-sha256sum -c acp-session-bridge-0.5.0-linux-x86_64.tar.gz.sha256
+sha256sum -c acp-session-bridge-0.6.0-linux-x86_64.tar.gz.sha256
 ```
 
 Confirm the output ends with `OK`.
@@ -71,7 +73,7 @@ Confirm the output ends with `OK`.
 
 Extract the archive to a **permanent directory** and `cd` into it (you should see `skills/` inside). Claude Code launches the server from this path—moving or deleting the directory later will break the connection.
 
-The macOS native binary is not Apple-notarized; if macOS blocks it from running, use `acp-session-bridge-0.5.0-node.zip` instead.
+The macOS native binary is not Apple-notarized; if macOS blocks it from running, use `acp-session-bridge-0.6.0-node.zip` instead.
 
 ### 2. Install Skills and configure `agy`
 
@@ -137,7 +139,7 @@ Seeing **`Status: ✔ Connected`** confirms registration succeeded.
 Complete the Prerequisites check first. In PowerShell, `cd` into your download directory and optionally verify the checksum:
 
 ```powershell
-$archive = 'acp-session-bridge-0.5.0-windows-x86_64.zip'
+$archive = 'acp-session-bridge-0.6.0-windows-x86_64.zip'
 $expected = ((Get-Content "$archive.sha256" -Raw).Trim() -split '\s+')[0]
 if ((Get-FileHash $archive -Algorithm SHA256).Hash -ne $expected) { throw 'SHA-256 verification failed' }
 ```
@@ -177,11 +179,16 @@ If prompted to choose a model on first use, pick one of the Gemini models listed
 | `/gemini <prompt>` | Ask or follow up in the active project session; creates a session on first use |
 | `/gemini preview <request>` | Preview the question and quoted source without contacting Gemini. Ask to see the full text, change the selection, cancel, or confirm the displayed version. |
 | `/gemini new <prompt>` | Start a fresh, independent session without prior context (labeled `A`, `B`, ...) |
+| `/gemini last [label]` | Inspect the latest input handed to ACP on this live handle; ask to expand long text |
+| `/gemini status [label]` | Show live dispatch count, last duration, observed tool calls and permission rejections |
+| `/gemini cancel [label]` | Request cancellation of the active turn without closing the discussion |
 | `/gemini list` | List sessions for this Claude conversation and project, including the selected thread |
 | `/gemini doctor` (0.4.3+ Skill) | Show this window’s MCP registration, running server identity if available, and scoped session query result. Sends no prompt. |
 | `/gemini use <label>` | Switch to a session (e.g., `/gemini use A`); the next `/gemini` prompt continues it |
 | `/gemini close [label]` | Close an idle session (e.g., `/gemini close B`, or omit `[label]` to close the current idle session); active or pending-approval runs are kept |
 | `/gemini config set server <name>` | Point the Skill to an MCP server registered under a custom name |
+
+**Session controls (0.6+):** `last`, `cancel` and enhanced statistics require the matching bridge and Skills. Only the latest driver input per live scoped session is kept in bridge memory. Over 65,536 UTF-16 code units, no body is retained or replaced by older text. Closing or reconnecting clears access. Dispatch does not prove delivery or include files read separately by the agent. List can show process-wide capacity. `/gemini config set autoName true` opts into saving a suggested name in bookmarks after the first successful answer; by default names are only suggested.
 
 **Preview before sending:** Try `/gemini preview Review the first chapter that GPT wrote`. Short passages appear in full; long ones show the question, source details when known, and the beginning and end. Ask to see the full text or change the draft. Confirm the displayed version to send the entire passage. Each conversation/project has one pending draft; replacing it or restarting the bridge requires a fresh preview and confirmation. Ordinary `/gemini` questions skip this step.
 

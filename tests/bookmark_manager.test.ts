@@ -1,3 +1,4 @@
+import { AcpDisconnectError } from "../src/acp/protocol.ts";
 import assert from "node:assert/strict";
 import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
@@ -110,6 +111,9 @@ test("confirmed ACP terminal errors persist failed_confirmed", async () => {
     );
     await prompt.done;
     assert.equal(prompt.state, "failed");
+    assert.equal(state.manager.liveActivity(state.session.id).dispatchCount, 1);
+    const last = state.manager.liveActivity(state.session.id).lastDispatch;
+    assert.ok(last && last.durationMs >= 0);
     assert.deepEqual(
       (await state.store.read(scopeKey))?.sessions.A?.lastPrompt,
       {
@@ -238,5 +242,163 @@ test("a failed terminal save delivers the full answer and the next question repa
     );
   } finally {
     await cleanup(s);
+  }
+});
+
+// Control driver completion and transaction ordering independently of ACP timing.
+async function controlledTurn() {
+  const s = await setup("v1");
+  const id = s.session.id,
+    driver = s.manager["requireSession"](id).driver;
+  const reply = Promise.withResolvers<string>();
+  let cancels = 0;
+  driver.prompt = () => reply.promise;
+  driver.cancel = async () => {
+    cancels++;
+  };
+  const running = Promise.withResolvers<void>();
+  const update = s.store.update.bind(s.store);
+  s.store.update = async (key, mutate) => {
+    const result = await update(key, mutate);
+    if (result.sessions.A.lastPrompt?.state === "running") running.resolve();
+    return result;
+  };
+  const p = await s.manager.sendManagedPrompt(id, "controlled");
+  await running.promise;
+  return {
+    ...s,
+    id,
+    p,
+    driver,
+    reply,
+    update,
+    cancels: () => cancels,
+    cancel: () => s.manager.cancelPrompt(id, p.id),
+    finish: async () => {
+      reply.resolve("end_turn");
+      await p.done;
+      await cleanup(s);
+    },
+  };
+}
+
+test("late cancellation cannot replace successful completion persistence", async () => {
+  const t = await controlledTurn();
+  const gate = Promise.withResolvers<void>();
+  try {
+    t.store.update = async (key, mutate) => {
+      t.store.update = t.update;
+      await gate.promise;
+      return t.update(key, mutate);
+    };
+    const pending = t.cancel();
+    t.reply.resolve("end_turn");
+    await t.p.done;
+    assert.equal(t.p.bookmarkPersistence?.saved, true);
+    gate.resolve();
+    assert.equal((await pending).state, "completed");
+    assert.equal(t.cancels(), 0);
+    assert.equal(t.p.bookmarkPersistence?.saved, true);
+  } finally {
+    gate.resolve();
+    await t.finish();
+  }
+});
+
+test("concurrent cancels share one dispatch", async () => {
+  const t = await controlledTurn();
+  try {
+    const sent = Promise.withResolvers<void>();
+    let count = 0;
+    t.driver.cancel = async () => {
+      count++;
+      sent.resolve();
+    };
+    const calls = Promise.all([t.cancel(), t.cancel()]);
+    await sent.promise;
+    await t.update(scopeKey, (b) => b);
+    t.reply.resolve("cancelled");
+    await calls;
+    assert.equal(count, 1);
+    assert.equal(t.p.state, "cancelled");
+  } finally {
+    await t.finish();
+  }
+});
+
+for (const conflict of ["owner", "turn"]) {
+  test(`cancel fails closed on stale ${conflict}`, async () => {
+    const t = await controlledTurn();
+    try {
+      await t.update(scopeKey, (b) => {
+        const e = b.sessions.A;
+        if (conflict === "owner") e.owner.ownerEpoch++;
+        else {
+          assert.ok(e.lastPrompt);
+          e.lastPrompt.promptId = "replacement";
+        }
+        return b;
+      });
+      await assert.rejects(
+        t.cancel(),
+        conflict === "owner" ? /stale_owner/ : /stale_turn_update/,
+      );
+      assert.equal(t.cancels(), 0);
+      assert.equal(t.p.cancelRequested, false);
+      assert.equal(t.p.cancelDispatch, "not_sent");
+    } finally {
+      await t.finish();
+    }
+  });
+}
+
+test("disconnect freezes elapsed time before process-exit diagnostics", async () => {
+  const t = await controlledTurn();
+  try {
+    const gate = Promise.withResolvers<void>();
+    const entered = Promise.withResolvers<void>();
+    t.manager["waitForProcessExitAfterDisconnect"] = async () => {
+      entered.resolve();
+      await gate.promise;
+      return undefined;
+    };
+    t.reply.reject(new AcpDisconnectError());
+    await entered.promise;
+    const elapsed = t.manager.liveActivity(t.id).lastDispatch?.durationMs;
+    await new Promise((r) => setTimeout(r, 25));
+    gate.resolve();
+    await t.p.done;
+    assert.equal(
+      t.manager.liveActivity(t.id).lastDispatch?.durationMs,
+      elapsed,
+    );
+    assert.equal(t.manager.liveActivity(t.id).dispatchCount, 1);
+  } finally {
+    await t.finish();
+  }
+});
+
+test("failed driver notification is ambiguous and is never retried", async () => {
+  const t = await controlledTurn();
+  let calls = 0;
+  try {
+    t.driver.cancel = async () => {
+      calls++;
+      throw new Error("transport error");
+    };
+    await assert.rejects(t.cancel(), /transport error/);
+    await assert.rejects(t.cancel(), /transport error/);
+    assert.equal(calls, 1);
+    assert.equal(
+      t.manager.getSessionSnapshot(t.id).prompt?.cancelDispatch,
+      "unknown",
+    );
+    assert.equal(t.manager.lastInput(t.id).state, "cancel_requested");
+    t.reply.resolve("end_turn");
+    await t.p.done;
+    assert.equal(t.p.state, "completed");
+    assert.equal(t.p.bookmarkPersistence?.saved, true);
+  } finally {
+    await t.finish();
   }
 });

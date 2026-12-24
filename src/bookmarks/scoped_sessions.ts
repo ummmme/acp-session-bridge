@@ -63,6 +63,8 @@ const reservedNames = new Set([
   "config",
   "doctor",
   "preview",
+  "last",
+  "cancel",
 ]);
 function validName(name: string) {
   return (
@@ -273,9 +275,22 @@ export class ScopedSessions {
     scope: ConversationScope,
     target: string | undefined,
     name: string,
+    ifUnnamedAfterPromptId?: string,
+    eligible?: (entry: Entry, promptId: string) => boolean,
   ) {
     const b = await this.store.update(scope.scopeKey, (b) => {
       const label = findLabel(b, target);
+      const entry = b.sessions[label];
+      if (
+        ifUnnamedAfterPromptId !== undefined &&
+        (entry.name !== null ||
+          target !== label ||
+          entry.status !== "live" ||
+          entry.lastPrompt?.promptId !== ifUnnamedAfterPromptId ||
+          entry.lastPrompt.state !== "completed" ||
+          !eligible?.(entry, ifUnnamedAfterPromptId))
+      )
+        fail("auto_name_conflict");
       assertName(b, name, label);
       b.sessions[label].name = name;
       return b;

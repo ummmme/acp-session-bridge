@@ -45,6 +45,8 @@ interface ManagedSession {
   process: Awaited<ReturnType<typeof startAgent>>;
   promptActive: boolean;
   reserving?: boolean;
+  liveSince: number;
+  dispatchCount: number;
   capabilities: unknown;
   authMethods: unknown;
   configOptions: Array<Record<string, unknown>>;
@@ -90,6 +92,17 @@ export interface SessionEvent {
 }
 
 interface PromptRecord {
+  // Never spread this private record into snapshots, events or tombstones.
+  input?: {
+    text?: string;
+    questionCodePoints?: number;
+    dispatchedAt: number;
+    startedAt: number;
+    finishedAt?: number;
+    toolIds: Set<string>;
+    toolCalls: number;
+    rejectedPermissions: number;
+  };
   id: string;
   state: "running" | "completed" | "cancelled" | "failed";
   text: string;
@@ -105,6 +118,8 @@ interface PromptRecord {
   connectionClosed?: boolean;
   confirmedProtocolError?: boolean;
   cancelRequested?: boolean;
+  cancellation?: Promise<PromptHandle>;
+  cancelDispatch?: "pending" | "submitted" | "unknown" | "not_sent";
   terminal?: TurnState;
   bookmarkPersistence?: BookmarkPersistence;
   journal?: { store: ScopeStore; binding: TurnBinding };
@@ -154,6 +169,8 @@ export interface SessionSnapshot {
   readonly prompt?: {
     id: string;
     state: PromptRecord["state"];
+    cancelRequested?: boolean;
+    cancelDispatch?: PromptRecord["cancelDispatch"];
     text: string;
     textTruncated?: boolean;
     settledTurn?: { state: TurnState; owner: TurnBinding["owner"] };
@@ -170,6 +187,8 @@ export interface SessionSnapshot {
 export interface PromptHandle {
   readonly id: string;
   readonly state: PromptRecord["state"];
+  readonly cancelRequested?: boolean;
+  readonly cancelDispatch?: PromptRecord["cancelDispatch"];
   readonly text: string;
   readonly stopReason?: string;
   readonly error?: string;
@@ -359,7 +378,9 @@ export class SessionManager {
   /** Persist reservation before dispatch; this path never retries or replays. */
   async sendManagedPrompt(
     sessionId: string,
-    text: string | (() => string),
+    text:
+      | string
+      | (() => string | { text: string; questionCodePoints: number }),
     acknowledgeUnknownOutcomeForPromptId?: string,
   ): Promise<PromptHandle> {
     const session = this.requireSession(sessionId);
@@ -395,7 +416,7 @@ export class SessionManager {
         store,
         binding,
         async (promptId) => {
-          let promptText: string;
+          let promptText: string | { text: string; questionCodePoints: number };
           try {
             this.requireSession(sessionId);
             beforeDispatch?.();
@@ -478,6 +499,8 @@ export class SessionManager {
         ? {
             id: session.prompt.id,
             state: session.prompt.state,
+            cancelRequested: !!session.prompt.cancelRequested,
+            cancelDispatch: session.prompt.cancelDispatch,
             settledTurn: settledTurn(session.prompt),
             text: session.prompt.text,
             stopReason: session.prompt.stopReason,
@@ -501,6 +524,12 @@ export class SessionManager {
       },
       get state() {
         return prompt.state;
+      },
+      get cancelRequested() {
+        return !!prompt.cancelRequested;
+      },
+      get cancelDispatch() {
+        return prompt.cancelDispatch;
       },
       get text() {
         return prompt.text;
@@ -877,6 +906,8 @@ export class SessionManager {
         driver,
         process,
         promptActive: false,
+        liveSince: Date.now(),
+        dispatchCount: 0,
         capabilities: initialized.capabilities,
         authMethods: initialized.authMethods,
         configOptions,
@@ -938,7 +969,7 @@ export class SessionManager {
 
   private beginPromptRecord(
     session: ManagedSession,
-    text: string,
+    payload: string | { text: string; questionCodePoints: number },
     promptId: string,
     journal?: { store: ScopeStore; binding: TurnBinding },
   ): PromptHandle {
@@ -959,8 +990,74 @@ export class SessionManager {
       done: Promise.resolve(),
     };
     session.prompt = record;
+    const text = typeof payload === "string" ? payload : payload.text;
+    if (journal) {
+      session.dispatchCount++;
+      record.input = {
+        text: text.length <= 65536 ? text : undefined,
+        questionCodePoints:
+          typeof payload === "string" ? undefined : payload.questionCodePoints,
+        dispatchedAt: Date.now(),
+        startedAt: performance.now(),
+        toolIds: new Set(),
+        toolCalls: 0,
+        rejectedPermissions: 0,
+      };
+    }
     record.done = this.consumePrompt(session, record, text);
     return this.promptHandle(record);
+  }
+
+  capacity() {
+    return { occupied: this.occupiedSlots, limit: this.maxSessions };
+  }
+
+  liveActivity(id: string) {
+    const session = this.requireSession(id);
+    const p = session.prompt;
+    const input = p?.input;
+    return {
+      liveSince: session.liveSince,
+      dispatchCount: session.dispatchCount,
+      lastDispatch:
+        input && p
+          ? {
+              promptId: p.id,
+              dispatchedAt: input.dispatchedAt,
+              durationMs: Math.max(
+                0,
+                Math.round(
+                  (input.finishedAt ?? performance.now()) - input.startedAt,
+                ),
+              ),
+              toolCalls: input.toolCalls,
+              rejectedPermissions: input.rejectedPermissions,
+            }
+          : undefined,
+    };
+  }
+
+  lastInput(id: string, expectedId?: string) {
+    const prompt = this.requireSession(id).prompt;
+    if (!prompt?.input) throw new Error("last_input_unavailable");
+    if (expectedId !== undefined && expectedId !== prompt.id)
+      throw new Error("last_input_changed");
+
+    return {
+      promptId: prompt.id,
+      state:
+        prompt.terminal ??
+        (prompt.cancelRequested && prompt.state === "running"
+          ? "cancel_requested"
+          : prompt.state),
+      stopReason: prompt.stopReason,
+      cancelRequested: !!prompt.cancelRequested,
+      cancelDispatch: prompt.cancelDispatch,
+      bookmarkPersistence: prompt.bookmarkPersistence,
+      dispatchedAt: prompt.input.dispatchedAt,
+      questionCodePoints: prompt.input.questionCodePoints,
+      text: prompt.input.text,
+    };
   }
 
   waitForPromptActivity(
@@ -1030,6 +1127,7 @@ export class SessionManager {
         record.stopReason = stopReason;
       }
     } catch (error) {
+      if (record.input) record.input.finishedAt ??= performance.now();
       if (error instanceof AcpDisconnectError) {
         record.connectionClosed = true;
         const exit = await this.waitForProcessExitAfterDisconnect(session);
@@ -1052,6 +1150,7 @@ export class SessionManager {
         }
       }
     } finally {
+      if (record.input) record.input.finishedAt ??= performance.now();
       session.promptActive = false;
       this.clearPermissionLease(session);
       this.cancelPendingPermissions(session);
@@ -1138,34 +1237,81 @@ export class SessionManager {
   ): Promise<PromptHandle> {
     const session = this.requireSession(sessionId);
     const prompt = this.requirePrompt(sessionId, promptId);
-    if (prompt.state === "running") {
-      if (prompt.journal) {
-        prompt.cancelRequested = true;
-        prompt.bookmarkPersistence = await this.persistBoundPromptState(
-          prompt,
-          "cancel_requested",
-        );
-      } else {
-        prompt.state = "cancelled";
+    if (prompt.state !== "running") return this.promptHandle(prompt);
+    // Install a single flight before yielding to the journal. Never retry an ambiguous send.
+    prompt.cancellation ??= this.cancelOnce(session, prompt);
+    return prompt.cancellation;
+  }
+
+  private async cancelOnce(
+    session: ManagedSession,
+    prompt: PromptRecord,
+  ): Promise<PromptHandle> {
+    const sessionId = session.id;
+    if (prompt.journal) {
+      prompt.cancelDispatch = "pending";
+      const saved = await this.persistBoundPromptState(
+        prompt,
+        "cancel_requested",
+      );
+      // On an I/O failure the live lease is still held. Require an independent
+      // matching read before signalling the driver; ownership conflicts fail closed.
+      let allowed = saved.saved;
+      if (!saved.saved && saved.errorCode === "bookmark_io") {
+        const { binding, store } = prompt.journal;
+        const entry = (await store.read(binding.scopeKey).catch(() => null))
+          ?.sessions[binding.label];
+        allowed =
+          entry?.status === "live" &&
+          entry.sessionId === sessionId &&
+          entry.owner.ownerId === binding.owner.ownerId &&
+          entry.owner.ownerEpoch === binding.owner.ownerEpoch &&
+          entry.lastPrompt?.promptId === prompt.id &&
+          ["pending_send", "running", "cancel_requested"].includes(
+            entry.lastPrompt.state,
+          );
       }
-      if (prompt.journal && prompt.state !== "running")
+      if (
+        prompt.state !== "running" ||
+        prompt.terminal ||
+        session.prompt !== prompt
+      ) {
+        prompt.cancelDispatch = "not_sent";
+        await prompt.done;
         return this.promptHandle(prompt);
-      for (const waiter of [...prompt.activityWaiters]) waiter();
-      this.notifyEventWaiters(sessionId);
-      this.cancelPendingPermissions(session);
-      this.clearPermissionLease(session);
-      await session.driver.cancel(session.acpSessionId);
-      let timer: ReturnType<typeof setTimeout> | undefined;
-      try {
-        await Promise.race([
-          prompt.done,
-          new Promise<void>((resolve) => {
-            timer = setTimeout(resolve, 5000);
-          }),
-        ]);
-      } finally {
-        clearTimeout(timer);
       }
+      prompt.bookmarkPersistence = saved;
+      if (
+        !allowed ||
+        this.sessions.get(sessionId) !== session ||
+        session.processExit
+      ) {
+        prompt.cancelDispatch = "not_sent";
+        throw new Error(saved.saved ? "stale_owner" : saved.errorCode);
+      }
+    } else prompt.state = "cancelled";
+    prompt.cancelRequested = true;
+    for (const waiter of [...prompt.activityWaiters]) waiter();
+    this.notifyEventWaiters(sessionId);
+    this.cancelPendingPermissions(session);
+    this.clearPermissionLease(session);
+    try {
+      await session.driver.cancel(session.acpSessionId);
+      prompt.cancelDispatch = "submitted";
+    } catch (error) {
+      prompt.cancelDispatch = "unknown";
+      throw error;
+    }
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    try {
+      await Promise.race([
+        prompt.done,
+        new Promise<void>((resolve) => {
+          timer = setTimeout(resolve, 5000);
+        }),
+      ]);
+    } finally {
+      clearTimeout(timer);
     }
     return this.promptHandle(prompt);
   }
@@ -1312,6 +1458,20 @@ export class SessionManager {
     updateEvent: NormalizedAcpUpdate,
     applyConfigOptions = true,
   ) {
+    if (
+      session.prompt?.state === "running" &&
+      session.prompt.input &&
+      updateEvent.kind === "tool_call"
+    ) {
+      const input = session.prompt.input;
+      const id = (updateEvent.update as { toolCallId?: unknown } | null)
+        ?.toolCallId;
+      if (typeof id !== "string" || !id) input.toolCalls++;
+      else if (!input.toolIds.has(id)) {
+        input.toolIds.add(id);
+        input.toolCalls++;
+      }
+    }
     this.recordPromptActivity(session);
     const configOptions = configOptionsFromUpdate(updateEvent);
     if (configOptions && applyConfigOptions) {
@@ -1346,6 +1506,8 @@ export class SessionManager {
       }
     }
     if (updateEvent.stopReason && session.prompt?.state === "running") {
+      if (session.prompt.input)
+        session.prompt.input.finishedAt ??= performance.now();
       session.prompt.stopReason = updateEvent.stopReason;
       if (updateEvent.stopReason === "cancelled") {
         session.prompt.state = "cancelled";
@@ -1525,6 +1687,8 @@ export class SessionManager {
     const option = permit
       ? (choose("allow_once") ?? choose("allow_always"))
       : (choose("reject_once") ?? choose("reject_always"));
+    if (!permit && session.prompt?.state === "running" && session.prompt.input)
+      session.prompt.input.rejectedPermissions++;
     return {
       outcome: option
         ? { outcome: "selected" as const, optionId: option.optionId }
@@ -1572,6 +1736,13 @@ export class SessionManager {
     if (!pending.options.some((option) => option.optionId === optionId)) {
       throw new Error(`Invalid permission option: ${optionId}`);
     }
+    if (
+      session.prompt?.input &&
+      pending.options.some(
+        (o) => o.optionId === optionId && o.kind.startsWith("reject_"),
+      )
+    )
+      session.prompt.input.rejectedPermissions++;
     pending.resolve({ outcome: { outcome: "selected", optionId } });
     session.pendingPermissions.delete(permissionId);
     this.clearPermissionLease(session);
@@ -1615,6 +1786,7 @@ export class SessionManager {
       prompt?.state === "running" ||
       (prompt?.state === "failed" && prompt.connectionClosed === true);
     if (prompt && interrupted) {
+      if (prompt.input) prompt.input.finishedAt ??= performance.now();
       prompt.state = "failed";
       prompt.stopReason = "process_exited";
       prompt.error = "The ACP agent process exited unexpectedly.";
@@ -1660,6 +1832,8 @@ export class SessionManager {
       prompt: last && {
         id: last.id,
         state: last.state,
+        cancelRequested: !!last.cancelRequested,
+        cancelDispatch: last.cancelDispatch,
         settledTurn: settledTurn(last),
         stopReason: last.stopReason,
         text: last.text.slice(0, MAX_TOMBSTONE_PROMPT_TEXT_CHARS),

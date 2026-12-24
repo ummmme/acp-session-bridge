@@ -111,7 +111,7 @@ async function localSession() {
 test("preview and doctor are reserved for new names, but existing names can still be addressed", async () => {
   const s = await localSession();
   try {
-    for (const sessionName of ["preview", "DoCtOr"]) {
+    for (const sessionName of ["preview", "DoCtOr", "Last", "cancel"]) {
       const result = await s.raw("start_session", {
         agentId: "fake",
         sessionName,
@@ -120,7 +120,7 @@ test("preview and doctor are reserved for new names, but existing names can stil
     }
     assert.deepEqual(await promptLines(s.audit), []);
     await s.start();
-    for (const name of ["doctor", "PreView"]) {
+    for (const name of ["doctor", "PreView", "last", "CANCEL"]) {
       const result = await s.raw("rename_session", { target: "A", name });
       assert.match(failed(result), /invalid_session_name/);
     }
@@ -198,6 +198,26 @@ test(
         1,
       );
       assert.deepEqual(await promptLines(s.prompts), []);
+      const resumedTurn = await s.manager.sendManagedPrompt(
+        String(restored.sessionId),
+        "empty response",
+      );
+      await resumedTurn.done;
+      assert.equal(resumedTurn.stopReason, "end_turn");
+      assert.equal(
+        s.manager.liveActivity(String(restored.sessionId)).dispatchCount,
+        1,
+      );
+      assert.match(
+        failed(
+          await s.raw("rename_session", {
+            target: "A",
+            name: "Restored",
+            ifUnnamedAfterPromptId: resumedTurn.id,
+          }),
+        ),
+        /auto_name_conflict/,
+      );
     } finally {
       release.resolve();
       await s.close();

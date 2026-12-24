@@ -215,9 +215,16 @@ export class PreviewStore {
   }
 
   take(key: string, id: string): string {
+    return this.takePayload(key, id).text;
+  }
+
+  takePayload(key: string, id: string) {
     const draft = this.getDraft(key, id);
     this.drafts.delete(key);
-    return `${draft.question}\n\n${draft.material}`;
+    return {
+      text: `${draft.question}\n\n${draft.material}`,
+      questionCodePoints: Array.from(draft.question).length,
+    };
   }
 
   private getDraft(key: string, id: string): PreviewDraft {

@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.6.0
+
+**Upgrade the server and both Skills together.** Older Skills cannot cancel scoped turns with just the two IDs, including pending approvals. Reconnect existing windows.
+
+- Inspect the last scoped driver input in memory with `get_last_prompt`; add optional capacity and per-handle activity metadata without changing the default list shape.
+- Require scope and matching turn identity when cancelling a bookmarked session. Keep handle-only cancellation for unbound sessions. Reserve `last` and `cancel` for new names and guard opt-in naming against manual edits.
+
 ## 0.5.0
 
 - Add `/gemini preview <request>` to inspect, revise or discard the exact question and source material before sending it. A confirmed preview is sent once in its original conversation and project; ordinary `/gemini` requests keep their direct-send behavior.

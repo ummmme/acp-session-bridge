@@ -55,6 +55,11 @@ export async function recordTurnState(
   try {
     const saved = await store.update(binding.scopeKey, (draft) => {
       const entry = liveEntry(draft, binding);
+      if (
+        entry.owner.ownerId !== binding.owner.ownerId ||
+        entry.owner.ownerEpoch !== binding.owner.ownerEpoch
+      )
+        throw new TurnConflict("stale_owner");
       const next = advanceTurn(entry, binding.owner, promptId, state);
       if (!next) throw new StaleUpdate();
       entry.lastPrompt = next;

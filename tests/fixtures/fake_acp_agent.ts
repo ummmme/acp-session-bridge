@@ -323,7 +323,33 @@ app.onRequest("session/prompt", async ({ params, client }) => {
     });
     return { stopReason: "end_turn" };
   }
-  if (promptText === "permission" || promptText === "operator delegate") {
+  if (promptText === "truncated") return { stopReason: "max_tokens" };
+  if (promptText === "allow only") {
+    await client.request("session/request_permission", {
+      sessionId,
+      toolCall: { toolCallId: "policy", kind: "execute" },
+      options: [{ optionId: "allow", name: "Allow once", kind: "allow_once" }],
+    });
+    return { stopReason: "end_turn" };
+  }
+  if (promptText === "metrics permission") {
+    for (let i = 0; i < 2; i++)
+      await client.notify("session/update", {
+        sessionId,
+        update: {
+          sessionUpdate: "tool_call",
+          toolCallId: "fake-call",
+          title: "Synthetic request",
+          kind: "execute",
+          status: "pending",
+        },
+      });
+  }
+  if (
+    promptText === "metrics permission" ||
+    promptText === "permission" ||
+    promptText === "operator delegate"
+  ) {
     const permissionMarker = process.argv
       .slice(2)
       .find((arg) => arg.startsWith("--permission-marker="));

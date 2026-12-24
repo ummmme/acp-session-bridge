@@ -256,10 +256,13 @@ export async function smokeExecutable(path: string): Promise<void> {
       )?.tools;
       if (
         listing.id !== 2 ||
-        tools?.length !== 20 ||
-        !["get_bridge_info", "prompt_preview", "send_prompt_preview"].every(
-          (name) => tools.some((tool) => tool.name === name),
-        )
+        tools?.length !== 21 ||
+        ![
+          "get_bridge_info",
+          "prompt_preview",
+          "send_prompt_preview",
+          "get_last_prompt",
+        ].every((name) => tools.some((tool) => tool.name === name))
       ) {
         throw new Error("Native MCP tool list is missing a release tool");
       }
